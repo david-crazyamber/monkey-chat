@@ -1,0 +1,58 @@
+[
+  {
+    "id": "yuanbao",
+    "label": "腾讯元宝",
+    "url": "https://yuanbao.tencent.com/",
+    "color": "#1f9d55",
+    "adapter": {
+      "input": ["div.ql-editor[contenteditable='true']", "div[contenteditable='true']", "textarea"],
+      "send": ["[class*='send'] button", "button[class*='send']", "a[class*='send-btn']"],
+      "assistant": ["div.agent-chat__bubble--ai", "[class*='agent-chat__bubble--ai']", "[class*='bubble--ai']"],
+      "inputTimeoutMs": 20000,
+      "replyTimeoutMs": 180000,
+      "stableMs": 2500
+    }
+  },
+  {
+    "id": "doubao",
+    "label": "豆包",
+    "url": "https://www.doubao.com/chat/",
+    "color": "#3b6ef6",
+    "adapter": {
+      "input": ["textarea[data-testid='chat_input_input']", "textarea"],
+      "send": ["[data-testid='chat_input_send_button']", "button[data-testid*='send']"],
+      "assistant": ["[data-testid='message_text_content']", "[data-testid*='message_content']", "[class*='message-content']"],
+      "inputTimeoutMs": 20000,
+      "replyTimeoutMs": 180000,
+      "stableMs": 2500
+    }
+  },
+  {
+    "id": "deepseek",
+    "label": "DeepSeek",
+    "url": "https://chat.deepseek.com/",
+    "color": "#4d6bfe",
+    "adapter": {
+      "input": ["textarea#chat-input", "textarea"],
+      "send": ["div[role='button'][aria-label*='发送']", "[class*='send']"],
+      "assistant": [".ds-markdown", "[class*='ds-markdown']"],
+      "inputTimeoutMs": 20000,
+      "replyTimeoutMs": 180000,
+      "stableMs": 2500
+    }
+  },
+  {
+    "id": "qwen",
+    "label": "千问",
+    "url": "https://www.qianwen.com/",
+    "color": "#615ced",
+    "adapter": {
+      "input": ["textarea", "div[contenteditable='true']"],
+      "send": ["button[class*='send']", "[aria-label*='发送']", "[class*='send-btn']"],
+      "assistant": ["[class*='markdown']", "[class*='message'][class*='assistant']"],
+      "inputTimeoutMs": 20000,
+      "replyTimeoutMs": 180000,
+      "stableMs": 2500
+    }
+  }
+]

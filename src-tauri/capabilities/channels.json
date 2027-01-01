@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "channels",
+  "description": "Allow channel webviews (remote pages) to report results back to the app",
+  "windows": ["main"],
+  "remote": {
+    "urls": [
+      "https://yuanbao.tencent.com/*",
+      "https://www.doubao.com/*",
+      "https://chat.deepseek.com/*",
+      "https://www.qianwen.com/*",
+      "https://chat.qwen.ai/*"
+    ]
+  },
+  "permissions": ["core:default"]
+}
