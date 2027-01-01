@@ -281,41 +281,53 @@ function ChannelNode({ data }: NodeProps) {
 const nodeTypes = { room: RoomNode, bot: BotNode, channel: ChannelNode };
 
 export default function ConfigCanvas({
-  rooms,
+  room,
   bots,
   channels,
   types,
   statuses,
-  activeChannelId,
+  activeChannel,
   reload,
   onToggleChannel,
   onSelectRoom,
+  onRoomDeleted,
 }: {
-  rooms: Room[];
+  room: Room;
   bots: Bot[];
   channels: ChannelInfo[];
   types: ChannelTypeInfo[];
   statuses: Record<string, ChannelStatus>;
-  activeChannelId: string | null;
+  activeChannel: string | null;
   reload: () => Promise<void>;
   onToggleChannel: (id: string) => void;
   onSelectRoom: (roomId: string) => void;
+  onRoomDeleted: () => void;
 }) {
   const [botForm, setBotForm] = useState<Bot | null>(null);
   const [err, setErr] = useState("");
 
-  const createRoom = async () => {
+  const roomBotKey = room.botIds.join("|");
+  const roomBots = useMemo(
+    () => room.botIds.map((bid) => bots.find((b) => b.id === bid)).filter((b): b is Bot => !!b),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [roomBotKey, bots],
+  );
+  const otherBots = bots.filter((b) => !roomBots.some((rb) => rb.id === b.id));
+
+  const addNewBot = async () => {
     try {
-      await invoke("create_room", { name: "", botId: null });
+      const created = await invoke<Bot>("create_bot", { input: legacyBotDefaults() });
+      await invoke("add_room_bot", { roomId: room.id, botId: created.id });
       await reload();
     } catch (e) {
       setErr(String(e));
     }
   };
 
-  const createBot = async () => {
+  const connectExistingBot = async (botId: string) => {
+    if (!botId) return;
     try {
-      await invoke("create_bot", { input: legacyBotDefaults() });
+      await invoke("add_room_bot", { roomId: room.id, botId });
       await reload();
     } catch (e) {
       setErr(String(e));
@@ -323,17 +335,42 @@ export default function ConfigCanvas({
   };
 
   const { layoutNodes, layoutEdges } = useMemo(() => {
-    const layoutNodes: Node[] = [];
-    const layoutEdges: Edge[] = [];
+    const nodes: Node[] = [];
+    const edges: Edge[] = [];
     const X_ROOM = 0;
-    const X_BOT = 380;
-    const X_CH = 760;
+    const X_BOT = 400;
+    const X_CH = 800;
     let cursor = 40;
-    const placedBots = new Set<string>();
 
-    const placeBotWithChannels = (bot: Bot) => {
+    const roomBot = roomBots[0] ?? null;
+    nodes.push({
+      id: `room-${room.id}`,
+      type: "room",
+      position: { x: X_ROOM, y: 40 },
+      data: {
+        room,
+        bot: roomBot,
+        onChat: () => onSelectRoom(room.id),
+        onRename: (name: string) => {
+          void invoke("rename_room", { roomId: room.id, name }).then(reload);
+        },
+        onDelete: () => {
+          void (async () => {
+            try {
+              await invoke("delete_room", { roomId: room.id });
+              await reload();
+              onRoomDeleted();
+            } catch (e) {
+              setErr(String(e));
+            }
+          })();
+        },
+      },
+    });
+
+    for (const bot of roomBots) {
       const chs = channels.filter((c) => c.botId === bot.id);
-      layoutNodes.push({
+      nodes.push({
         id: `bot-${bot.id}`,
         type: "bot",
         position: { x: X_BOT, y: cursor + 10 },
@@ -353,14 +390,14 @@ export default function ConfigCanvas({
         },
       });
       chs.forEach((ch, i) => {
-        layoutNodes.push({
+        nodes.push({
           id: `channel-${ch.id}`,
           type: "channel",
           position: { x: X_CH, y: cursor + i * 96 },
           data: {
             channel: ch,
             status: statuses[ch.id],
-            active: activeChannelId === ch.id,
+            active: activeChannel === ch.id,
             onToggle: () => onToggleChannel(ch.id),
             onRename: (label: string) => {
               void invoke("rename_channel", { channelId: ch.id, label }).then(reload);
@@ -373,58 +410,23 @@ export default function ConfigCanvas({
             },
           },
         });
-        layoutEdges.push({ id: `e-${bot.id}-${ch.id}`, source: `bot-${bot.id}`, target: `channel-${ch.id}` });
+        edges.push({ id: `e-${bot.id}-${ch.id}`, source: `bot-${bot.id}`, target: `channel-${ch.id}` });
       });
-      return chs.length;
-    };
+      edges.push({ id: `e-${room.id}-${bot.id}`, source: `room-${room.id}`, target: `bot-${bot.id}` });
+      cursor += Math.max(160, chs.length * 96 + 32);
+    }
 
-    const roomBotIds = new Set<string>();
-    rooms.forEach((room) => {
-      const bot = bots.find((b) => b.id === room.botIds[0]) ?? null;
-      if (bot) roomBotIds.add(bot.id);
-      const chCount = bot ? channels.filter((c) => c.botId === bot.id).length : 0;
-      layoutNodes.push({
-        id: `room-${room.id}`,
-        type: "room",
-        position: { x: X_ROOM, y: cursor + 10 },
-        data: {
-          room,
-          bot,
-          onChat: () => onSelectRoom(room.id),
-          onRename: (name: string) => {
-            void invoke("rename_room", { roomId: room.id, name }).then(reload);
-          },
-          onDelete: () => {
-            void invoke("delete_room", { roomId: room.id }).then(reload);
-          },
-        },
-      });
-      if (bot && !placedBots.has(bot.id)) {
-        placedBots.add(bot.id);
-        placeBotWithChannels(bot);
-        layoutEdges.push({ id: `e-${room.id}-${bot.id}`, source: `room-${room.id}`, target: `bot-${bot.id}` });
-      }
-      cursor += Math.max(96, chCount * 96 + 24);
-    });
-
-    bots
-      .filter((b) => !placedBots.has(b.id))
-      .forEach((bot) => {
-        placedBots.add(bot.id);
-        const n = placeBotWithChannels(bot);
-        cursor += Math.max(96, n * 96 + 24);
-      });
-
-    const detached = channels.filter((c) => !c.botId || !bots.some((b) => b.id === c.botId));
+    // Show detached channels (copies / disconnected) on the canvas so they can be connected.
+    const detached = channels.filter((c) => !c.botId);
     detached.forEach((ch, i) => {
-      layoutNodes.push({
+      nodes.push({
         id: `channel-${ch.id}`,
         type: "channel",
         position: { x: X_CH, y: cursor + i * 96 },
         data: {
           channel: ch,
           status: statuses[ch.id],
-          active: activeChannelId === ch.id,
+          active: activeChannel === ch.id,
           onToggle: () => onToggleChannel(ch.id),
           onRename: (label: string) => {
             void invoke("rename_channel", { channelId: ch.id, label }).then(reload);
@@ -439,18 +441,14 @@ export default function ConfigCanvas({
       });
     });
 
-    return { layoutNodes, layoutEdges };
+    return { layoutNodes: nodes, layoutEdges: edges };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rooms, bots, channels, types, statuses, activeChannelId]);
+  }, [room, roomBots, channels, types, statuses, activeChannel]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const flowRef = useRef<ReactFlowInstance | null>(null);
   const nodeIdsKey = useMemo(() => layoutNodes.map((n) => n.id).join("|"), [layoutNodes]);
-
-  useEffect(() => {
-    if (nodeIdsKey) flowRef.current?.fitView({ padding: 0.25, duration: 200 });
-  }, [nodeIdsKey]);
 
   useEffect(() => {
     setNodes((prev) => {
@@ -469,12 +467,16 @@ export default function ConfigCanvas({
     });
   }, [layoutEdges, setEdges]);
 
+  useEffect(() => {
+    if (nodeIdsKey) flowRef.current?.fitView({ padding: 0.25, duration: 200 });
+  }, [nodeIdsKey]);
+
   const handleConnect = useCallback(
     async (conn: Connection) => {
       if (!conn.source || !conn.target) return;
       try {
         if (conn.source.startsWith("room-") && conn.target.startsWith("bot-")) {
-          await invoke("set_room_bot", { roomId: conn.source.slice(5), botId: conn.target.slice(4) });
+          await invoke("add_room_bot", { roomId: conn.source.slice(5), botId: conn.target.slice(4) });
           await reload();
         } else if (conn.source.startsWith("bot-") && conn.target.startsWith("channel-")) {
           await invoke("connect_channel", { channelId: conn.target.slice(8), botId: conn.source.slice(4) });
@@ -492,7 +494,7 @@ export default function ConfigCanvas({
       try {
         for (const e of deleted) {
           if (e.source.startsWith("room-") && e.target.startsWith("bot-")) {
-            await invoke("set_room_bot", { roomId: e.source.slice(5), botId: null });
+            await invoke("remove_room_bot", { roomId: e.source.slice(5), botId: e.target.slice(4) });
           } else if (e.source.startsWith("bot-") && e.target.startsWith("channel-")) {
             await invoke("connect_channel", { channelId: e.target.slice(8), botId: null });
           }
@@ -508,13 +510,21 @@ export default function ConfigCanvas({
   return (
     <div className="config-view">
       <div className="config-toolbar">
-        <strong>配置</strong>
-        <button className="primary" onClick={() => void createRoom()}>
-          ＋ 新建聊天室
+        <button onClick={() => onSelectRoom(room.id)}>← 返回聊天</button>
+        <strong>配置：{room.name}</strong>
+        <button className="primary" onClick={() => void addNewBot()}>
+          ＋ 加 BOT 节点
         </button>
-        <button className="ghost" onClick={() => void createBot()}>
-          ＋ 新建 BOT
-        </button>
+        {otherBots.length ? (
+          <select value="" onChange={(e) => void connectExistingBot(e.target.value)}>
+            <option value="">连接已有 BOT…</option>
+            {otherBots.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        ) : null}
         {err ? <span className="top-error">{err}</span> : null}
       </div>
       <div className="config-canvas">
@@ -534,7 +544,6 @@ export default function ConfigCanvas({
           fitView
           minZoom={0.3}
           maxZoom={2}
-          proOptions={{ hideAttribution: true }}
         >
           <Background gap={24} />
         </ReactFlow>

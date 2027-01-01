@@ -140,6 +140,8 @@ export default function App() {
   const [highlight, setHighlight] = useState<string | null>(null);
   const [citation, setCitation] = useState<RoundReply | null>(null);
   const [input, setInput] = useState("");
+  const [newRoomName, setNewRoomName] = useState("");
+  const [roomCreateErr, setRoomCreateErr] = useState("");
 
   const agentsRef = useRef(new Map<string, Agent>());
 
@@ -177,7 +179,11 @@ export default function App() {
 
   useEffect(() => {
     if (!dataLoaded) return;
-    if (!currentRoomId && appData.rooms.length) setCurrentRoomId(appData.rooms[0].id);
+    if (!appData.rooms.length) {
+      if (currentRoomId) setCurrentRoomId(null);
+      return;
+    }
+    if (!currentRoomId || !appData.rooms.some((r) => r.id === currentRoomId)) setCurrentRoomId(appData.rooms[0].id);
   }, [dataLoaded, appData.rooms, currentRoomId]);
 
   const setActive = useCallback((id: string | null) => {
@@ -328,25 +334,51 @@ export default function App() {
     if (currentRoom) createSessionForRoom(currentRoom.id);
   };
 
+  const createRoom = async (name: string) => {
+    try {
+      const room = await invoke<Room>("create_room", { name, botId: null });
+      await reload();
+      setNewRoomName("");
+      setRoomCreateErr("");
+      setCurrentRoomId(room.id);
+      return room;
+    } catch (e) {
+      setRoomCreateErr(String(e));
+      return null;
+    }
+  };
+
   const topError = fatal || currentSession?.error || "";
 
   return (
     <div className="app">
       {view === "config" ? (
-        <ConfigCanvas
-          rooms={appData.rooms}
-          bots={appData.bots}
-          channels={appData.channels}
-          types={types}
-          statuses={statuses}
-          activeChannelId={activeChannel}
-          reload={reload}
-          onToggleChannel={(id) => setActive(activeChannel === id ? null : id)}
-          onSelectRoom={(roomId) => {
-            setCurrentRoomId(roomId);
-            switchView("chat");
-          }}
-        />
+        currentRoom ? (
+          <ConfigCanvas
+            room={currentRoom}
+            bots={appData.bots}
+            channels={appData.channels}
+            types={types}
+            statuses={statuses}
+            activeChannel={activeChannel}
+            reload={reload}
+            onToggleChannel={(id) => setActive(activeChannel === id ? null : id)}
+            onSelectRoom={(roomId) => {
+              setCurrentRoomId(roomId);
+              switchView("chat");
+            }}
+            onRoomDeleted={() => {
+              void reload();
+              switchView("chat");
+            }}
+          />
+        ) : (
+          <div className="chat">
+            <div className="empty-hint">
+              <p>还没有聊天室，先新建一个。</p>
+            </div>
+          </div>
+        )
       ) : (
         <div className="chat">
           {!dataLoaded ? (
@@ -356,10 +388,21 @@ export default function App() {
           ) : appData.rooms.length === 0 ? (
             <div className="empty-hint onboarding">
               <h2>还没有聊天室</h2>
-              <p>在配置画布上新建聊天室和 BOT，再把它们连上线。</p>
-              <button className="primary" onClick={() => switchView("config")}>
-                进入配置
-              </button>
+              <p>先建一个聊天室，之后点聊天房间旁边的「配置」去配 BOT 和渠道。</p>
+              <div className="create-room-row">
+                <input
+                  value={newRoomName}
+                  onChange={(e) => setNewRoomName(e.target.value)}
+                  placeholder="聊天室名字，比如：游戏调研"
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void createRoom(newRoomName);
+                  }}
+                />
+                <button className="primary" onClick={() => void createRoom(newRoomName)}>
+                  新建聊天室
+                </button>
+              </div>
+              {roomCreateErr ? <p className="msg-error">{roomCreateErr}</p> : null}
             </div>
           ) : currentRoom ? (
             <>
@@ -371,6 +414,12 @@ export default function App() {
                     </option>
                   ))}
                 </select>
+                <button onClick={() => switchView("config")} disabled={!currentRoom}>
+                  配置
+                </button>
+                <button onClick={() => void createRoom("")} title="新建一个聊天室">
+                  ＋ 聊天室
+                </button>
                 <select
                   value={currentSessionId ?? ""}
                   onChange={(e) =>
@@ -453,6 +502,7 @@ export default function App() {
           <button
             className={"view-tab" + (view === "config" ? " active" : "")}
             onClick={() => switchView("config")}
+            disabled={!currentRoom}
           >
             配置
           </button>

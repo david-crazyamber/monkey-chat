@@ -632,3 +632,17 @@ button.danger-text {
 .flow-channel-head .flow-name-input {
   flex: 1;
 }
+
+.create-room-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.create-room-row input {
+  flex: 1;
+  font: inherit;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
