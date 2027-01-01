@@ -38,6 +38,7 @@ export interface Room {
   name: string;
   botIds: string[];
   activeSessionId: string;
+  lastActiveAt: number;
 }
 
 export interface SessionMeta {

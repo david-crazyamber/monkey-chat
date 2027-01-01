@@ -646,3 +646,72 @@ button.danger-text {
   border-radius: 6px;
   padding: 6px 10px;
 }
+
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.room-entry {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #e5e7eb;
+  background: #fff;
+  text-align: left;
+}
+
+.room-entry:hover {
+  border-color: #d1d5db;
+}
+
+.room-entry.active {
+  border-color: #e8873a;
+  background: #fff7ef;
+}
+
+.room-entry-name {
+  font-weight: 600;
+  font-size: 13px;
+  color: #1f2329;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.room-entry-time {
+  font-size: 11px;
+  color: #6b7280;
+}
+
+.section-label {
+  font-size: 12px;
+  color: #6b7280;
+  padding: 6px 2px 0;
+}
+
+.topbar .room-title {
+  font-weight: 700;
+  font-size: 15px;
+  max-width: 35%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar .topbar-status {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: #6b7280;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

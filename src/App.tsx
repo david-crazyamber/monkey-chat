@@ -67,6 +67,18 @@ function RichText({
   );
 }
 
+function formatActivityTime(ts: number): string {
+  if (!ts) return "刚刚创建";
+  const d = new Date(ts);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return `今天 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (d.toDateString() === yesterday.toDateString()) return `昨天 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function botReadyFor(b: Bot): boolean {
   return !!(b.apiKey && b.modelId && b.baseUrl);
 }
@@ -174,6 +186,7 @@ export default function App() {
   useEffect(() => {
     if (!dataLoaded) return;
     const poll = () => {
+      void reload();
       invoke<ChannelStatus[]>("get_channel_statuses")
         .then((list) => {
           const map: Record<string, ChannelStatus> = {};
@@ -185,7 +198,7 @@ export default function App() {
     poll();
     const timer = window.setInterval(poll, 1500);
     return () => window.clearInterval(timer);
-  }, [dataLoaded]);
+  }, [dataLoaded, reload]);
 
   useEffect(() => {
     if (!dataLoaded) return;
@@ -388,6 +401,11 @@ export default function App() {
     if (currentRoom) void createSession(currentRoom.id);
   };
 
+  const openRoom = (roomId: string) => {
+    setCurrentRoomId(roomId);
+    switchView("chat");
+  };
+
   const switchSession = async (sid: string) => {
     if (!currentRoom || !sid) return;
     try {
@@ -471,19 +489,8 @@ export default function App() {
           ) : currentRoom ? (
             <>
               <header className="topbar">
-                <select value={currentRoomId ?? ""} onChange={(e) => setCurrentRoomId(e.target.value)}>
-                  {appData.rooms.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-                </select>
-                <button onClick={() => switchView("config")} disabled={!currentRoom}>
-                  配置
-                </button>
-                <button onClick={() => void createRoom("")} title="新建一个聊天室">
-                  ＋ 聊天室
-                </button>
+                <span className="room-title">{currentRoom.name}</span>
+                <button onClick={() => switchView("config")}>配置</button>
                 <select
                   value={currentSessionId ?? ""}
                   onChange={(e) => void switchSession(e.target.value)}
@@ -496,8 +503,7 @@ export default function App() {
                   ))}
                 </select>
                 <button onClick={newChat}>新对话</button>
-                <span className="status">{currentSession?.status ?? ""}</span>
-                {topError ? <div className="top-error">{shorten(topError, 80)}</div> : null}
+                <span className="topbar-status">{topError ? shorten(topError, 60) : currentSession?.status || ""}</span>
               </header>
 
               <div className="messages">
@@ -555,30 +561,35 @@ export default function App() {
       )}
 
       <aside className="channel-panel">
-        <div className="view-tabs">
-          <button
-            className={"view-tab" + (view === "chat" ? " active" : "")}
-            onClick={() => switchView("chat")}
-          >
-            聊天
-          </button>
-          <button
-            className={"view-tab" + (view === "config" ? " active" : "")}
-            onClick={() => switchView("config")}
-            disabled={!currentRoom}
-          >
-            配置
-          </button>
+        <div className="panel-title">聊天室</div>
+        <div className="room-list">
+          {appData.rooms.map((r) => {
+            const active = r.id === currentRoomId;
+            return (
+              <button
+                key={r.id}
+                className={"room-entry" + (active ? " active" : "")}
+                onClick={() => openRoom(r.id)}
+              >
+                <span className="room-entry-name">{r.name}</span>
+                <span className="room-entry-time">最后活动：{formatActivityTime(r.lastActiveAt)}</span>
+              </button>
+            );
+          })}
         </div>
-        <div className="panel-title">{currentRoom ? `聊天室：${currentRoom.name}` : "未选择聊天室"}</div>
+        <button className="new-channel-btn" onClick={() => void createRoom("")}>
+          ＋ 新建聊天室
+        </button>
+
+        <div className="section-label">渠道</div>
         {currentBot ? <div className="panel-sub">BOT：{currentBot.name}</div> : null}
         {currentBotChannels.map((ch) => {
           const st = statuses[ch.id];
           const busy = !!st?.busy;
-          const loadedIn = st ? st.loggedIn : null;
+          const loggedIn = st ? st.loggedIn : null;
           const active = activeChannel === ch.id;
-          const stateKey = busy ? "busy" : loadedIn === true ? "in" : loadedIn === false ? "out" : "loading";
-          const stateText = busy ? "工作中" : loadedIn === true ? "已登录" : loadedIn === false ? "未登录" : "加载中";
+          const stateKey = busy ? "busy" : loggedIn === true ? "in" : loggedIn === false ? "out" : "loading";
+          const stateText = busy ? "工作中" : loggedIn === true ? "已登录" : loggedIn === false ? "未登录" : "加载中";
           return (
             <div
               key={ch.id}
@@ -596,13 +607,13 @@ export default function App() {
             </div>
           );
         })}
-        {currentBot && currentBotChannels.length === 0 ? (
+        {currentRoom && currentBot && currentBotChannels.length === 0 ? (
           <div className="panel-empty">这个 BOT 还没有渠道</div>
         ) : null}
         {currentRoom && !currentBot ? (
-          <div className="panel-empty">聊天室还没有 BOT，去配置页设置</div>
+          <div className="panel-empty">这个聊天室还没绑 BOT</div>
         ) : null}
-        <div className="panel-hint">点渠道可放大窗口，在里面登录或直接对话</div>
+        <div className="panel-hint">点聊天室进聊天；点渠道放大窗口去登录或查看</div>
       </aside>
 
       {citation ? (

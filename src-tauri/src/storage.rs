@@ -12,7 +12,8 @@ PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS rooms (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    active_session_id TEXT NOT NULL DEFAULT ''
+    active_session_id TEXT NOT NULL DEFAULT '',
+    last_active_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS room_bots (
     room_id TEXT NOT NULL,
@@ -53,6 +54,7 @@ fn row_room(row: &rusqlite::Row<'_>) -> rusqlite::Result<Room> {
         id: row.get(0)?,
         name: row.get(1)?,
         active_session_id: row.get(2)?,
+        last_active_at: row.get(3)?,
         bot_ids: Vec::new(),
     })
 }
@@ -61,6 +63,18 @@ impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
+        let mut stmt = conn.prepare("PRAGMA table_info(rooms)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        if !cols.iter().any(|c| c == "last_active_at") {
+            conn.execute("ALTER TABLE rooms ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0", [])?;
+            conn.execute(
+                "UPDATE rooms SET last_active_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE last_active_at = 0",
+                [],
+            )?;
+        }
         Ok(Self { conn })
     }
 
@@ -83,8 +97,8 @@ impl Store {
         }
         for room in &data.rooms {
             tx.execute(
-                "INSERT OR IGNORE INTO rooms (id, name, active_session_id) VALUES (?1, ?2, '')",
-                params![room.id, room.name],
+                "INSERT OR IGNORE INTO rooms (id, name, active_session_id, last_active_at) VALUES (?1, ?2, '', ?3)",
+                params![room.id, room.name, room.last_active_at],
             )?;
             for (pos, bid) in room.bot_ids.iter().enumerate() {
                 tx.execute(
@@ -103,7 +117,7 @@ impl Store {
     }
 
     pub fn load_data(&self) -> rusqlite::Result<PersistedData> {
-        let mut stmt = self.conn.prepare("SELECT id, name, active_session_id FROM rooms ORDER BY rowid")?;
+        let mut stmt = self.conn.prepare("SELECT id, name, active_session_id, last_active_at FROM rooms ORDER BY rowid")?;
         let rows = stmt.query_map([], row_room)?;
         let mut rooms = rows.collect::<rusqlite::Result<Vec<_>>>()?;
         for room in rooms.iter_mut() {
@@ -167,14 +181,15 @@ impl Store {
 
     pub fn insert_room(&self, room: &Room) -> rusqlite::Result<()> {
         self.conn.execute(
-            "INSERT INTO rooms (id, name, active_session_id) VALUES (?1, ?2, ?3)",
-            params![room.id, room.name, room.active_session_id],
+            "INSERT INTO rooms (id, name, active_session_id, last_active_at) VALUES (?1, ?2, ?3, ?4)",
+            params![room.id, room.name, room.active_session_id, room.last_active_at],
         )?;
         Ok(())
     }
 
     pub fn rename_room(&self, id: &str, name: &str) -> rusqlite::Result<()> {
-        self.conn.execute("UPDATE rooms SET name = ?1 WHERE id = ?2", params![name, id])?;
+        let now = chrono_now();
+        self.conn.execute("UPDATE rooms SET name = ?1, last_active_at = ?2 WHERE id = ?3", params![name, now, id])?;
         Ok(())
     }
 
@@ -307,8 +322,8 @@ impl Store {
             params![s.id, s.room_id, s.created_at],
         )?;
         tx.execute(
-            "UPDATE rooms SET active_session_id = ?1 WHERE id = ?2",
-            params![s.id, s.room_id],
+            "UPDATE rooms SET active_session_id = ?1, last_active_at = ?3 WHERE id = ?2",
+            params![s.id, s.room_id, s.created_at],
         )?;
         tx.commit()?;
         Ok(())
@@ -331,9 +346,14 @@ impl Store {
     }
 
     pub fn save_session_messages(&self, session_id: &str, data: &str) -> rusqlite::Result<()> {
+        let now = chrono_now();
         self.conn.execute(
             "INSERT INTO session_messages (session_id, data) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET data = excluded.data",
             params![session_id, data],
+        )?;
+        self.conn.execute(
+            "UPDATE rooms SET last_active_at = ?1 WHERE id = (SELECT room_id FROM sessions WHERE id = ?2)",
+            params![now, session_id],
         )?;
         Ok(())
     }
@@ -361,7 +381,7 @@ impl Store {
     pub fn get_room(&self, room_id: &str) -> rusqlite::Result<Option<Room>> {
         self.conn
             .query_row(
-                "SELECT id, name, active_session_id FROM rooms WHERE id = ?1",
+                "SELECT id, name, active_session_id, last_active_at FROM rooms WHERE id = ?1",
                 params![room_id],
                 row_room,
             )
@@ -427,6 +447,7 @@ mod tests {
                 name: "游戏调研".into(),
                 bot_ids: vec![],
                 active_session_id: String::new(),
+                last_active_at: 100,
             })
             .unwrap();
             s.insert_bot(&Bot {
@@ -486,4 +507,11 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+fn chrono_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }

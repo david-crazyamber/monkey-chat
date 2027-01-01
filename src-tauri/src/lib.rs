@@ -64,6 +64,8 @@ pub struct Room {
     pub bot_ids: Vec<String>,
     #[serde(default)]
     pub active_session_id: String,
+    #[serde(default)]
+    pub last_active_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -353,6 +355,7 @@ fn create_room(state: tauri::State<AppState>, name: String, bot_id: Option<Strin
         name,
         bot_ids: bot_id.clone().into_iter().collect(),
         active_session_id: String::new(),
+        last_active_at: now_ms(),
     };
     store.insert_room(&room).map_err(|e| e.to_string())?;
     if let Some(bid) = bot_id {
