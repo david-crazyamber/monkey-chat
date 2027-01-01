@@ -396,6 +396,13 @@ export default function App() {
 
       <aside className="channel-panel">
         <div className="panel-title">频道</div>
+        <div className={"channel-item agent-item" + (activeChannel === null ? " active" : "")}>
+          <button className="channel-btn" onClick={() => setActive(null)}>
+            <span className="dot" style={{ background: "#e8873a" }} />
+            <span className="channel-name">Agent</span>
+            <span className="channel-state state-agent">{activeChannel === null ? "当前" : "对话"}</span>
+          </button>
+        </div>
         {channels.map((ch) => {
           const selected = settings.selectedChannels.includes(ch.id);
           const st = statuses[ch.id];

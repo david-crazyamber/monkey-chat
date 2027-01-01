@@ -291,6 +291,15 @@ button:disabled {
   white-space: nowrap;
 }
 
+.state-agent {
+  background: #fff1e4;
+  color: #b45309;
+}
+
+.agent-item .channel-btn {
+  padding-left: 4px;
+}
+
 .state-in {
   background: #e6f4ea;
   color: #1f7a3d;
