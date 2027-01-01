@@ -14,7 +14,7 @@ import {
   saveSettings,
 } from "./settings";
 import type { ProviderId, Settings } from "./settings";
-import type { ChannelInfo, ChannelStatus, RoundDetails, RoundReply } from "./types";
+import type { ChannelInfo, ChannelStatus, ChannelTypeInfo, RoundDetails, RoundReply } from "./types";
 
 type AnyMessage = UserMessage | AssistantMessage | ToolResultMessage;
 
@@ -210,8 +210,54 @@ function SettingsModal({
   );
 }
 
+function NewChannelModal({
+  types,
+  onClose,
+  onCreate,
+}: {
+  types: ChannelTypeInfo[];
+  onClose: () => void;
+  onCreate: (kind: string, label: string) => void;
+}) {
+  const [kind, setKind] = useState(types[0]?.id ?? "");
+  const [label, setLabel] = useState("");
+  return (
+    <div className="modal-mask" onClick={onClose}>
+      <div className="modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <strong>新建渠道</strong>
+        </div>
+        <label className="field">
+          <span>渠道类型</span>
+          <select value={kind} onChange={(e) => setKind(e.target.value)}>
+            {types.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          <span>名称（可留空，自动命名）</span>
+          <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="比如：DeepSeek（朋友账号）" />
+        </label>
+        <div className="modal-actions">
+          <button onClick={onClose}>取消</button>
+          <button className="primary" disabled={!kind} onClick={() => onCreate(kind, label)}>
+            创建
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   const [channels, setChannels] = useState<ChannelInfo[]>([]);
+  const [channelTypes, setChannelTypes] = useState<ChannelTypeInfo[]>([]);
+  const [channelsLoaded, setChannelsLoaded] = useState(false);
+  const [showNewChannel, setShowNewChannel] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ChannelInfo | null>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -235,10 +281,63 @@ export default function App() {
   };
 
   useEffect(() => {
-    invoke<ChannelInfo[]>("list_channels")
-      .then(setChannels)
+    invoke<ChannelTypeInfo[]>("list_channel_types")
+      .then(setChannelTypes)
       .catch((e) => setError(String(e)));
+    invoke<ChannelInfo[]>("list_channels")
+      .then((list) => {
+        setChannels(list);
+        setChannelsLoaded(true);
+      })
+      .catch((e) => {
+        setError(String(e));
+        setChannelsLoaded(true);
+      });
   }, []);
+
+  useEffect(() => {
+    if (!channelsLoaded) return;
+    const valid = new Set(channels.map((c) => c.id));
+    const pruned = settings.selectedChannels.filter((id) => valid.has(id));
+    if (pruned.length !== settings.selectedChannels.length) {
+      updateSettings({ ...settings, selectedChannels: pruned });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [channelsLoaded, channels]);
+
+  const refreshChannels = async () => {
+    const list = await invoke<ChannelInfo[]>("list_channels");
+    setChannels(list);
+  };
+
+  const handleCreateChannel = async (kind: string, label: string) => {
+    try {
+      const info = await invoke<ChannelInfo>("create_channel", { kind, label: label.trim() || null });
+      await refreshChannels();
+      updateSettings({
+        ...settingsRef.current,
+        selectedChannels: [...settingsRef.current.selectedChannels, info.id],
+      });
+      setShowNewChannel(false);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const handleRemoveChannel = async (ch: ChannelInfo) => {
+    try {
+      await invoke("remove_channel", { channelId: ch.id });
+      await refreshChannels();
+      updateSettings({
+        ...settingsRef.current,
+        selectedChannels: settingsRef.current.selectedChannels.filter((id) => id !== ch.id),
+      });
+      setDeleteTarget(null);
+      setActiveChannel((cur) => (cur === ch.id ? null : cur));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   useEffect(() => {
     if (!settings.apiKey || !settings.modelId) {
@@ -253,7 +352,10 @@ export default function App() {
         apiKey: settings.apiKey,
         customBaseUrl: settings.customBaseUrl,
         channels,
-        getSelectedChannels: () => settingsRef.current.selectedChannels,
+        getSelectedChannels: () => {
+          const valid = new Set(channels.map((c) => c.id));
+          return settingsRef.current.selectedChannels.filter((id) => valid.has(id));
+        },
       });
     } catch (e) {
       setError(String((e as Error)?.message ?? e));
@@ -419,15 +521,25 @@ export default function App() {
               <label className="channel-check" title="是否参与汇总">
                 <input type="checkbox" checked={selected} onChange={() => toggleChannel(ch.id)} />
               </label>
-              <button className="channel-btn" onClick={() => setActive(active ? null : ch.id)}>
+              <button
+                className="channel-btn"
+                title={active ? "收起" : "放大查看/操作"}
+                onClick={() => setActive(active ? null : ch.id)}
+              >
                 <span className="dot" style={{ background: ch.color }} />
                 <span className="channel-name">{ch.label}</span>
                 <span className={"channel-state state-" + stateKey}>{stateText}</span>
-                <span className="channel-expand">{active ? "收起" : "放大"}</span>
+              </button>
+              <button className="channel-del" title="删除渠道" onClick={() => setDeleteTarget(ch)}>
+                ×
               </button>
             </div>
           );
         })}
+        {channels.length === 0 ? <div className="panel-empty">还没有渠道</div> : null}
+        <button className="new-channel-btn" onClick={() => setShowNewChannel(true)}>
+          ＋ 新建渠道
+        </button>
         <div className="panel-hint">点频道可放大窗口，在里面登录或直接对话</div>
       </aside>
 
@@ -440,6 +552,31 @@ export default function App() {
             setShowSettings(false);
           }}
         />
+      ) : null}
+
+      {showNewChannel ? (
+        <NewChannelModal
+          types={channelTypes}
+          onClose={() => setShowNewChannel(false)}
+          onCreate={(kind, label) => void handleCreateChannel(kind, label)}
+        />
+      ) : null}
+
+      {deleteTarget ? (
+        <div className="modal-mask" onClick={() => setDeleteTarget(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <strong>删除渠道「{deleteTarget.label}」？</strong>
+            </div>
+            <div className="muted">会关闭它的窗口并清除这个渠道的登录状态，无法恢复。</div>
+            <div className="modal-actions">
+              <button onClick={() => setDeleteTarget(null)}>取消</button>
+              <button className="primary danger" onClick={() => void handleRemoveChannel(deleteTarget)}>
+                删除
+              </button>
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {citation ? (

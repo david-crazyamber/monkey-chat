@@ -1,5 +1,13 @@
 export interface ChannelInfo {
   id: string;
+  type: string;
+  label: string;
+  url: string;
+  color: string;
+}
+
+export interface ChannelTypeInfo {
+  id: string;
   label: string;
   url: string;
   color: string;

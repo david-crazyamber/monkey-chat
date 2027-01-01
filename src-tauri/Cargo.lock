@@ -1769,6 +1769,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-http",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

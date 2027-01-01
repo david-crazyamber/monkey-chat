@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -37,7 +38,7 @@ struct AdapterConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct ChannelDef {
+struct ChannelType {
     id: String,
     label: String,
     url: String,
@@ -47,20 +48,32 @@ struct ChannelDef {
     adapter: AdapterConfig,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ChannelInstance {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    label: String,
+    profile: String,
+}
+
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct ChannelInfo {
     id: String,
+    #[serde(rename = "type")]
+    kind: String,
     label: String,
     url: String,
     color: String,
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ChannelReply {
-    channel_id: String,
-    text: String,
-    url: Option<String>,
+struct ChannelTypeInfo {
+    id: String,
+    label: String,
+    url: String,
+    color: String,
 }
 
 #[derive(Serialize)]
@@ -72,6 +85,14 @@ struct ChannelStatusDto {
     active: bool,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChannelReply {
+    channel_id: String,
+    text: String,
+    url: Option<String>,
+}
+
 struct ChannelReplyMsg {
     ok: bool,
     text: Option<String>,
@@ -80,7 +101,9 @@ struct ChannelReplyMsg {
 }
 
 struct AppState {
-    channels: Vec<ChannelDef>,
+    types: Vec<ChannelType>,
+    config_dir: PathBuf,
+    instances: Mutex<Vec<ChannelInstance>>,
     webviews: Mutex<HashMap<String, tauri::Webview>>,
     pending: Mutex<HashMap<String, oneshot::Sender<ChannelReplyMsg>>>,
     counter: AtomicU64,
@@ -89,16 +112,32 @@ struct AppState {
     active: Mutex<Option<String>>,
 }
 
-fn load_channels(app: &tauri::AppHandle) -> Vec<ChannelDef> {
-    if let Ok(dir) = app.path().app_config_dir() {
-        let p = dir.join("channels.json");
-        if let Ok(s) = std::fs::read_to_string(&p) {
-            if let Ok(v) = serde_json::from_str::<Vec<ChannelDef>>(&s) {
-                return v;
-            }
+fn load_types(dir: &PathBuf) -> Vec<ChannelType> {
+    let p = dir.join("channels.json");
+    if let Ok(s) = std::fs::read_to_string(&p) {
+        if let Ok(v) = serde_json::from_str::<Vec<ChannelType>>(&s) {
+            return v;
         }
     }
     serde_json::from_str(include_str!("../channels.json")).unwrap_or_default()
+}
+
+fn instances_path(dir: &PathBuf) -> PathBuf {
+    dir.join("instances.json")
+}
+
+fn load_instances(dir: &PathBuf) -> Vec<ChannelInstance> {
+    std::fs::read_to_string(instances_path(dir))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<ChannelInstance>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_instances(state: &AppState) {
+    let _ = std::fs::create_dir_all(&state.config_dir);
+    if let Ok(s) = serde_json::to_string_pretty(&*state.instances.lock().unwrap()) {
+        let _ = std::fs::write(instances_path(&state.config_dir), s);
+    }
 }
 
 fn build_script(cfg: &AdapterConfig, prompt: &str, req_id: &str) -> String {
@@ -111,11 +150,11 @@ fn build_script(cfg: &AdapterConfig, prompt: &str, req_id: &str) -> String {
     )
 }
 
-fn probe_script(def: &ChannelDef) -> String {
+fn probe_script(inst: &ChannelInstance, ty: &ChannelType) -> String {
     let cfg = serde_json::json!({
-        "channelId": def.id,
-        "loggedIn": def.adapter.logged_in,
-        "stripTauriGlobal": def.strip_tauri_global,
+        "channelId": inst.id,
+        "loggedIn": ty.adapter.logged_in,
+        "stripTauriGlobal": ty.strip_tauri_global,
     });
     format!(
         "(function() {{ const cfg = {cfg}; {body}\n }})();",
@@ -127,18 +166,138 @@ fn expanded_size(logical_w: f64, logical_h: f64) -> LogicalSize<f64> {
     LogicalSize::new((logical_w - SIDEBAR_WIDTH).max(400.0), logical_h)
 }
 
+fn create_channel_webview(
+    window: &tauri::Window,
+    ty: &ChannelType,
+    inst: &ChannelInstance,
+    sz: LogicalSize<f64>,
+) -> Result<tauri::Webview, String> {
+    let label = format!("channel-{}", inst.id);
+    let url: tauri::Url = ty.url.parse().map_err(|e| format!("invalid channel url {}: {e}", ty.url))?;
+    let profile = uuid::Uuid::parse_str(&inst.profile).map_err(|e| format!("invalid profile uuid: {e}"))?;
+    let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
+        .profile_identifier(*profile.as_bytes())
+        .initialization_script(probe_script(inst, ty))
+        .background_throttling(BackgroundThrottlingPolicy::Disabled);
+    let wv = window
+        .add_child(builder, LogicalPosition::new(0.0, 0.0), sz)
+        .map_err(|e| e.to_string())?;
+    let _ = wv.hide();
+    Ok(wv)
+}
+
 #[tauri::command]
-fn list_channels(state: tauri::State<AppState>) -> Vec<ChannelInfo> {
+fn list_channel_types(state: tauri::State<AppState>) -> Vec<ChannelTypeInfo> {
     state
-        .channels
+        .types
         .iter()
-        .map(|c| ChannelInfo {
-            id: c.id.clone(),
-            label: c.label.clone(),
-            url: c.url.clone(),
-            color: c.color.clone(),
+        .map(|t| ChannelTypeInfo {
+            id: t.id.clone(),
+            label: t.label.clone(),
+            url: t.url.clone(),
+            color: t.color.clone(),
         })
         .collect()
+}
+
+#[tauri::command]
+fn list_channels(state: tauri::State<AppState>) -> Vec<ChannelInfo> {
+    let instances = state.instances.lock().unwrap().clone();
+    let mut out = Vec::new();
+    for inst in instances {
+        if let Some(ty) = state.types.iter().find(|t| t.id == inst.kind) {
+            out.push(ChannelInfo {
+                id: inst.id,
+                kind: inst.kind,
+                label: inst.label,
+                url: ty.url.clone(),
+                color: ty.color.clone(),
+            });
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn create_channel(
+    window: tauri::Window,
+    state: tauri::State<AppState>,
+    kind: String,
+    label: Option<String>,
+) -> Result<ChannelInfo, String> {
+    let ty = state
+        .types
+        .iter()
+        .find(|t| t.id == kind)
+        .cloned()
+        .ok_or_else(|| format!("未知渠道类型: {kind}"))?;
+    let profile = uuid::Uuid::new_v4().to_string();
+    let id = format!("{}-{}", kind, &profile.replace('-', "")[..8]);
+    let label = match label {
+        Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+        _ => {
+            let instances = state.instances.lock().unwrap();
+            let mut n = 1;
+            let mut candidate = ty.label.clone();
+            while instances.iter().any(|i| i.label == candidate) {
+                n += 1;
+                candidate = format!("{} {}", ty.label, n);
+            }
+            candidate
+        }
+    };
+    let inst = ChannelInstance {
+        id: id.clone(),
+        kind: kind.clone(),
+        label: label.clone(),
+        profile,
+    };
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
+    let wv = create_channel_webview(&window, &ty, &inst, sz)?;
+    state.webviews.lock().unwrap().insert(id.clone(), wv);
+    state.instances.lock().unwrap().push(inst);
+    save_instances(state.inner());
+    Ok(ChannelInfo {
+        id,
+        kind,
+        label,
+        url: ty.url,
+        color: ty.color,
+    })
+}
+
+#[tauri::command]
+async fn remove_channel(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    channel_id: String,
+) -> Result<(), String> {
+    let inst = {
+        let mut instances = state.instances.lock().unwrap();
+        let pos = instances
+            .iter()
+            .position(|i| i.id == channel_id)
+            .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
+        instances.remove(pos)
+    };
+    if let Some(wv) = state.webviews.lock().unwrap().remove(&channel_id) {
+        let _ = wv.close();
+    }
+    state.logged_in.lock().unwrap().remove(&channel_id);
+    state.busy.lock().unwrap().remove(&channel_id);
+    {
+        let mut active = state.active.lock().unwrap();
+        if active.as_deref() == Some(channel_id.as_str()) {
+            *active = None;
+        }
+    }
+    save_instances(state.inner());
+    if let Ok(uuid) = uuid::Uuid::parse_str(&inst.profile) {
+        let _ = app.remove_profile(*uuid.as_bytes()).await;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -148,17 +307,17 @@ fn channel_status_update(state: tauri::State<AppState>, channel_id: String, logg
 
 #[tauri::command]
 fn get_channel_statuses(state: tauri::State<AppState>) -> Vec<ChannelStatusDto> {
+    let instances = state.instances.lock().unwrap().clone();
     let logged = state.logged_in.lock().unwrap().clone();
     let busy = state.busy.lock().unwrap().clone();
     let active = state.active.lock().unwrap().clone();
-    state
-        .channels
+    instances
         .iter()
-        .map(|c| ChannelStatusDto {
-            id: c.id.clone(),
-            logged_in: logged.get(&c.id).copied().flatten(),
-            busy: *busy.get(&c.id).unwrap_or(&false),
-            active: active.as_deref() == Some(c.id.as_str()),
+        .map(|i| ChannelStatusDto {
+            id: i.id.clone(),
+            logged_in: logged.get(&i.id).copied().flatten(),
+            busy: *busy.get(&i.id).unwrap_or(&false),
+            active: active.as_deref() == Some(i.id.as_str()),
         })
         .collect()
 }
@@ -169,9 +328,10 @@ fn set_active_channel(
     state: tauri::State<AppState>,
     channel_id: Option<String>,
 ) -> Result<(), String> {
+    let instances = state.instances.lock().unwrap().clone();
     let target = match channel_id {
-        Some(id) if state.channels.iter().any(|c| c.id == id) => Some(id),
-        Some(id) => return Err(format!("未知频道: {id}")),
+        Some(id) if instances.iter().any(|i| i.id == id) => Some(id),
+        Some(id) => return Err(format!("未知渠道: {id}")),
         None => None,
     };
     *state.active.lock().unwrap() = target.clone();
@@ -181,9 +341,9 @@ fn set_active_channel(
     let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
 
     let map = state.webviews.lock().unwrap();
-    for ch in &state.channels {
-        if let Some(wv) = map.get(&ch.id) {
-            if target.as_deref() == Some(ch.id.as_str()) {
+    for inst in &instances {
+        if let Some(wv) = map.get(&inst.id) {
+            if target.as_deref() == Some(inst.id.as_str()) {
                 wv.set_position(LogicalPosition::new(0.0, 0.0)).map_err(|e| e.to_string())?;
                 wv.set_size(sz).map_err(|e| e.to_string())?;
                 wv.show().map_err(|e| e.to_string())?;
@@ -213,12 +373,20 @@ async fn ask_channel_inner(
     channel_id: &str,
     prompt: &str,
 ) -> Result<ChannelReply, String> {
-    let def = state
-        .channels
+    let inst = state
+        .instances
+        .lock()
+        .unwrap()
         .iter()
-        .find(|c| c.id == channel_id)
+        .find(|i| i.id == channel_id)
         .cloned()
-        .ok_or_else(|| format!("未知频道: {channel_id}"))?;
+        .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
+    let ty = state
+        .types
+        .iter()
+        .find(|t| t.id == inst.kind)
+        .cloned()
+        .ok_or_else(|| format!("未知渠道类型: {}", inst.kind))?;
     let req_id = format!("req-{}", state.counter.fetch_add(1, Ordering::SeqCst));
     let (tx, rx) = oneshot::channel();
     state.pending.lock().unwrap().insert(req_id.clone(), tx);
@@ -226,14 +394,14 @@ async fn ask_channel_inner(
     let webview = state.webviews.lock().unwrap().get(channel_id).cloned();
     let Some(webview) = webview else {
         state.pending.lock().unwrap().remove(&req_id);
-        return Err(format!("频道窗口未就绪: {channel_id}"));
+        return Err(format!("渠道窗口未就绪: {channel_id}"));
     };
-    if let Err(e) = webview.eval(build_script(&def.adapter, prompt, &req_id)) {
+    if let Err(e) = webview.eval(build_script(&ty.adapter, prompt, &req_id)) {
         state.pending.lock().unwrap().remove(&req_id);
         return Err(format!("注入脚本失败: {e}"));
     }
 
-    let total = Duration::from_millis(def.adapter.input_timeout_ms + def.adapter.reply_timeout_ms + 15000);
+    let total = Duration::from_millis(ty.adapter.input_timeout_ms + ty.adapter.reply_timeout_ms + 15000);
     match tokio::time::timeout(total, rx).await {
         Ok(Ok(msg)) => {
             if msg.ok {
@@ -277,7 +445,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
         .invoke_handler(tauri::generate_handler![
+            list_channel_types,
             list_channels,
+            create_channel,
+            remove_channel,
             ask_channel,
             channel_result,
             channel_status_update,
@@ -285,34 +456,34 @@ pub fn run() {
             set_active_channel
         ])
         .setup(|app| {
-            let channels = load_channels(app.handle());
+            let config_dir = app.path().app_config_dir()?;
+            let _ = std::fs::create_dir_all(&config_dir);
+            let types = load_types(&config_dir);
+            let instances = load_instances(&config_dir);
             let window = app
                 .get_window("main")
                 .ok_or_else(|| "main window not found".to_string())?;
 
             let scale = window.scale_factor()?;
             let size = window.inner_size()?;
-            let lw = size.width as f64 / scale;
-            let lh = size.height as f64 / scale;
-            let sz = expanded_size(lw, lh);
+            let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
 
             let mut webviews = HashMap::new();
-            for ch in &channels {
-                let label = format!("channel-{}", ch.id);
-                let url: tauri::Url = ch
-                    .url
-                    .parse()
-                    .map_err(|e| format!("invalid channel url {}: {e}", ch.url))?;
-                let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
-                    .initialization_script(probe_script(ch))
-                    .background_throttling(BackgroundThrottlingPolicy::Disabled);
-                let wv = window.add_child(builder, LogicalPosition::new(0.0, 0.0), sz)?;
-                let _ = wv.hide();
-                webviews.insert(ch.id.clone(), wv);
+            for inst in &instances {
+                if let Some(ty) = types.iter().find(|t| t.id == inst.kind) {
+                    match create_channel_webview(&window, ty, inst, sz) {
+                        Ok(wv) => {
+                            webviews.insert(inst.id.clone(), wv);
+                        }
+                        Err(e) => eprintln!("failed to create webview for {}: {e}", inst.id),
+                    }
+                }
             }
 
             app.manage(AppState {
-                channels,
+                types,
+                config_dir,
+                instances: Mutex::new(instances),
                 webviews: Mutex::new(webviews),
                 pending: Mutex::new(HashMap::new()),
                 counter: AtomicU64::new(1),

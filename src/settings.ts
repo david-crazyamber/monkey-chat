@@ -23,7 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   modelId: CUSTOM_ANTHROPIC_MODELS[0],
   apiKey: "",
   customBaseUrl: CUSTOM_ANTHROPIC_DEFAULT_BASE_URL,
-  selectedChannels: ["yuanbao", "doubao", "deepseek"],
+  selectedChannels: [],
 };
 
 export function providerLabel(p: string): string {

@@ -5,8 +5,9 @@
 ## 现在的样子
 
 - **技术栈**：Tauri 2（Rust 壳）+ React/TS/Vite 前端 + `@mariozechner/pi-agent-core` / `pi-ai` + 注入 JS 适配器
-- **频道**：腾讯元宝、豆包、DeepSeek、千问。每个频道有自己的 webview 窗口，保留登录状态（WKWebView 持久化 cookie，重启后仍在）
-- **布局**：左侧是 Agent 聊天界面，右侧是 4 个频道按钮，显示每个频道的状态（加载中 / 未登录 / 已登录 / 工作中）。点按钮会把该频道的窗口放大铺满左侧区域，可以在里面登录或直接打字对话；再点一次「收起」回到聊天界面。点回答里的引用也会弹出对应频道窗口并弹出原始回答
+- **渠道**：内置 4 种渠道类型（腾讯元宝、豆包、DeepSeek、千问）。渠道实例由你自己建：侧边栏「＋ 新建渠道」选类型，可以给不同账号各建一个（比如两个 DeepSeek 渠道用不同手机号登录）。每个渠道实例有独立窗口和独立的浏览器数据（登录状态互不影响），也可删除（同时清除其登录数据）
+- **绑定**：每个渠道前面的勾选框表示「参与这个 Agent 聊天的汇总」，勾上的渠道才会被派发问题
+- **布局**：左侧是 Agent 聊天界面，右侧是 Agent 和渠道实例按钮列表，每个显示状态（加载中 / 未登录 / 已登录 / 工作中）。点频道按钮把它放大铺满左侧区域，可以登录或直接打字对话；点「Agent」按钮回到自己的聊天。点回答里的引用也会弹出对应渠道窗口并弹出原始回答
 - **平台**：目前只做 macOS
 
 ## 开发
@@ -29,11 +30,13 @@ src/                     前端：聊天 UI、pi-agent-core Agent、引用渲染
   settings.ts            设置读写（目前存在 localStorage）
   App.tsx                页面布局与状态
 src-tauri/
-  channels.json          4 个频道的 URL 与适配器配置（选择器、超时）
+  channels.json          4 种渠道类型的 URL 与适配器配置（选择器、超时）
   src/driver.js          通用页面自动化脚本（找输入框、写入、发送、等回答、提取）
-  src/lib.rs             Rust 壳：创建频道子 webview、ask_channel 命令、窗口布局
+  src/lib.rs             Rust 壳：渠道实例管理（建/删/持久化）、子 webview、ask_channel
   capabilities/          Tauri 权限（主窗口、频道页面的 IPC）
 ```
+
+渠道实例列表保存在 `~/Library/Application Support/com.monkeychat.app/instances.json`，每个实例记着类型、显示名和一个独立的 profile UUID（`profile_identifier` 让每个 webview 用独立的持久化 cookie/storage）。
 
 ## 适配器怎么调
 

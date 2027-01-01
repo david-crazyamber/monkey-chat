@@ -281,6 +281,47 @@ button:disabled {
   font-weight: 600;
   font-size: 13px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.channel-del {
+  border: none;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0 2px;
+  flex: 0 0 auto;
+}
+
+.channel-del:hover {
+  color: #b91c1c;
+}
+
+.new-channel-btn {
+  border: 1px dashed #d1d5db;
+  background: transparent;
+  color: #6b7280;
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 13px;
+}
+
+.new-channel-btn:hover {
+  border-color: #e8873a;
+  color: #b45309;
+}
+
+.panel-empty {
+  font-size: 12px;
+  color: #9ca3af;
+  padding: 2px;
+}
+
+button.primary.danger {
+  background: #b91c1c;
+  border-color: #b91c1c;
 }
 
 .channel-state {
