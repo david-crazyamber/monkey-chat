@@ -1,8 +1,11 @@
 import { getModels, getProviders } from "@mariozechner/pi-ai";
 
 export const CUSTOM_PROVIDER = "custom-anthropic";
-export const CUSTOM_MODELS = ["doubao-seed-2.1-lite", "glm-5.3-flash"];
-export const CUSTOM_DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan";
+export const CUSTOM_MODELS = ["doubao-seed-evolving"];
+export const CUSTOM_DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding";
+
+const OLD_CUSTOM_BASE_URL = "https://ark.cn-beijing.volces.com/api/plan";
+const OLD_CUSTOM_MODELS = ["doubao-seed-2.1-lite", "glm-5.3-flash"];
 
 export interface Settings {
   provider: string;
@@ -25,7 +28,18 @@ export const DEFAULT_SETTINGS: Settings = {
 export function loadSettings(): Settings {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      const merged = { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<Settings>) };
+      if (merged.provider === CUSTOM_PROVIDER) {
+        if (!merged.customBaseUrl || merged.customBaseUrl === OLD_CUSTOM_BASE_URL) {
+          merged.customBaseUrl = DEFAULT_SETTINGS.customBaseUrl;
+        }
+        if (!merged.modelId || OLD_CUSTOM_MODELS.includes(merged.modelId)) {
+          merged.modelId = DEFAULT_SETTINGS.modelId;
+        }
+      }
+      return merged;
+    }
   } catch {
     // ignore corrupted settings
   }
