@@ -269,7 +269,7 @@ function ChannelNode({ data }: NodeProps) {
       </div>
       <div className="flow-node-sub">{d.channel.type}</div>
       <div className="flow-node-actions">
-        <button onClick={d.onToggle}>{d.active ? "收起" : "放大登录"}</button>
+        <button onClick={d.onToggle}>{d.active ? "聚焦窗口" : "打开窗口"}</button>
         <button onClick={d.onDuplicate}>复制</button>
         <button className="danger-text" onClick={d.onDelete}>
           删除

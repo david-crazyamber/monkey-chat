@@ -8,11 +8,10 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use storage::Store;
 use tauri::utils::config::BackgroundThrottlingPolicy;
-use tauri::webview::WebviewBuilder;
-use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
+use tauri::webview::WebviewWindowBuilder;
+use tauri::{Manager, WebviewUrl, WindowEvent};
 use tokio::sync::oneshot;
 
-const SIDEBAR_WIDTH: f64 = 240.0;
 
 fn default_input_timeout() -> u64 {
     20000
@@ -201,7 +200,7 @@ struct ChannelReplyMsg {
 struct AppState {
     types: Vec<ChannelType>,
     store: Mutex<Store>,
-    webviews: Mutex<HashMap<String, tauri::Webview>>,
+    webviews: Mutex<HashMap<String, tauri::WebviewWindow>>,
     pending: Mutex<HashMap<String, oneshot::Sender<ChannelReplyMsg>>>,
     counter: AtomicU64,
     logged_in: Mutex<HashMap<String, Option<bool>>>,
@@ -264,34 +263,34 @@ fn probe_script(inst: &ChannelInstance, ty: &ChannelType) -> String {
     )
 }
 
-fn expanded_size(logical_w: f64, logical_h: f64) -> LogicalSize<f64> {
-    LogicalSize::new((logical_w - SIDEBAR_WIDTH).max(400.0), logical_h)
-}
-
-fn window_logical_size(window: &tauri::Window) -> Result<LogicalSize<f64>, String> {
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let size = window.inner_size().map_err(|e| e.to_string())?;
-    Ok(expanded_size(size.width as f64 / scale, size.height as f64 / scale))
-}
-
-fn create_channel_webview(
-    window: &tauri::Window,
+fn create_channel_window(
+    app: &tauri::AppHandle,
     ty: &ChannelType,
     inst: &ChannelInstance,
-    sz: LogicalSize<f64>,
-) -> Result<tauri::Webview, String> {
-    let label = format!("channel-{}", inst.id);
+) -> Result<tauri::WebviewWindow, String> {
+    let window_label = format!("win-{}", inst.id);
     let url: tauri::Url = ty.url.parse().map_err(|e| format!("invalid channel url {}: {e}", ty.url))?;
     let profile = uuid::Uuid::parse_str(&inst.profile).map_err(|e| format!("invalid profile uuid: {e}"))?;
-    let builder = WebviewBuilder::new(&label, WebviewUrl::External(url))
+    let title = format!("{} · {}", inst.label, ty.label);
+    let builder = WebviewWindowBuilder::new(app, &window_label, WebviewUrl::External(url))
+        .title(&title)
+        .inner_size(960.0, 700.0)
+        .min_inner_size(420.0, 300.0)
+        .resizable(true)
+        .position(120.0, 120.0)
+        .visible(false)
         .profile_identifier(*profile.as_bytes())
         .initialization_script(probe_script(inst, ty))
         .background_throttling(BackgroundThrottlingPolicy::Disabled);
-    let wv = window
-        .add_child(builder, LogicalPosition::new(0.0, 0.0), sz)
-        .map_err(|e| e.to_string())?;
-    let _ = wv.hide();
-    Ok(wv)
+    let wwin = builder.build().map_err(|e| e.to_string())?;
+    let handle_for_close = wwin.clone();
+    wwin.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = handle_for_close.hide();
+        }
+    });
+    Ok(wwin)
 }
 
 fn channel_info(state: &AppState, inst: &ChannelInstance) -> Option<ChannelInfo> {
@@ -445,7 +444,7 @@ fn delete_bot(state: tauri::State<AppState>, bot_id: String) -> Result<(), Strin
 
 #[tauri::command]
 fn create_channel(
-    window: tauri::Window,
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
     bot_id: String,
     kind: String,
@@ -481,8 +480,7 @@ fn create_channel(
         bot_id: Some(bot_id.clone()),
         last_session: None,
     };
-    let sz = window_logical_size(&window)?;
-    let wv = create_channel_webview(&window, &ty, &inst, sz)?;
+    let wv = create_channel_window(&app, &ty, &inst)?;
     state.webviews.lock().unwrap().insert(id.clone(), wv);
     state
         .store
@@ -502,13 +500,27 @@ fn create_channel(
 
 #[tauri::command]
 fn rename_channel(state: tauri::State<AppState>, channel_id: String, label: String) -> Result<(), String> {
-    let store = state.store.lock().unwrap();
-    store.update_channel_label(&channel_id, label.trim()).map_err(|e| e.to_string())
+    let label_clean = label.trim().to_string();
+    let ty_label = {
+        let store = state.store.lock().unwrap();
+        store.update_channel_label(&channel_id, &label_clean).map_err(|e| e.to_string())?;
+        store
+            .get_channel(&channel_id)
+            .map_err(|e| e.to_string())?
+            .and_then(|inst| state.types.iter().find(|t| t.id == inst.kind).map(|t| t.label.clone()))
+    };
+    if let Some(ty_label) = ty_label {
+        let map = state.webviews.lock().unwrap();
+        if let Some(wv) = map.get(&channel_id) {
+            let _ = wv.set_title(&format!("{} · {}", label_clean, ty_label));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
 fn duplicate_channel(
-    window: tauri::Window,
+    app: tauri::AppHandle,
     state: tauri::State<AppState>,
     channel_id: String,
 ) -> Result<ChannelInfo, String> {
@@ -539,8 +551,7 @@ fn duplicate_channel(
         bot_id: None,
         last_session: None,
     };
-    let sz = window_logical_size(&window)?;
-    let wv = create_channel_webview(&window, &ty, &inst, sz)?;
+    let wv = create_channel_window(&app, &ty, &inst)?;
     state.webviews.lock().unwrap().insert(id.clone(), wv);
     state
         .store
@@ -622,20 +633,22 @@ fn get_channel_statuses(state: tauri::State<AppState>) -> Vec<ChannelStatusDto> 
         .unwrap_or_default();
     let logged = state.logged_in.lock().unwrap().clone();
     let busy = state.busy.lock().unwrap().clone();
-    let active = state.active.lock().unwrap().clone();
+    let map = state.webviews.lock().unwrap();
     ids.iter()
-        .map(|id| ChannelStatusDto {
-            id: id.clone(),
-            logged_in: logged.get(id).copied().flatten(),
-            busy: *busy.get(id).unwrap_or(&false),
-            active: active.as_deref() == Some(id.as_str()),
+        .map(|id| {
+            let visible = map.get(id).and_then(|w| w.is_visible().ok()).unwrap_or(false);
+            ChannelStatusDto {
+                id: id.clone(),
+                logged_in: logged.get(id).copied().flatten(),
+                busy: *busy.get(id).unwrap_or(&false),
+                active: visible,
+            }
         })
         .collect()
 }
 
 #[tauri::command]
 fn set_active_channel(
-    window: tauri::Window,
     state: tauri::State<AppState>,
     channel_id: Option<String>,
 ) -> Result<(), String> {
@@ -644,26 +657,25 @@ fn set_active_channel(
         .lock()
         .unwrap()
         .list_channel_ids()
-        .unwrap_or_default();
-    let target = match channel_id {
-        Some(id) if ids.contains(&id) => Some(id),
-        Some(id) => return Err(format!("未知渠道: {id}")),
-        None => None,
-    };
-    *state.active.lock().unwrap() = target.clone();
-
-    let sz = window_logical_size(&window)?;
+        .map_err(|e| e.to_string())?;
     let map = state.webviews.lock().unwrap();
-    for id in &ids {
-        if let Some(wv) = map.get(id) {
-            if target.as_deref() == Some(id.as_str()) {
-                wv.set_position(LogicalPosition::new(0.0, 0.0)).map_err(|e| e.to_string())?;
-                wv.set_size(sz).map_err(|e| e.to_string())?;
-                wv.show().map_err(|e| e.to_string())?;
-                let _ = wv.set_focus();
-            } else {
-                let _ = wv.hide();
+    match channel_id {
+        Some(id) => {
+            if !ids.contains(&id) {
+                return Err(format!("未知渠道: {id}"));
             }
+            let wv = map.get(&id).ok_or_else(|| format!("渠道窗口未就绪: {id}"))?;
+            wv.show().map_err(|e| e.to_string())?;
+            let _ = wv.set_focus();
+            *state.active.lock().unwrap() = Some(id);
+        }
+        None => {
+            for id in &ids {
+                if let Some(wv) = map.get(id) {
+                    let _ = wv.hide();
+                }
+            }
+            *state.active.lock().unwrap() = None;
         }
     }
     Ok(())
@@ -874,18 +886,14 @@ pub fn run() {
             }
 
             let data = store.load_data().map_err(|e| e.to_string())?;
-            let window = app
-                .get_window("main")
-                .ok_or_else(|| "main window not found".to_string())?;
-            let sz = window_logical_size(&window)?;
             let mut webviews = HashMap::new();
             for inst in &data.channels {
                 if let Some(ty) = types.iter().find(|t| t.id == inst.kind) {
-                    match create_channel_webview(&window, ty, inst, sz) {
+                    match create_channel_window(&app.handle(), ty, inst) {
                         Ok(wv) => {
                             webviews.insert(inst.id.clone(), wv);
                         }
-                        Err(e) => eprintln!("failed to create webview for {}: {e}", inst.id),
+                        Err(e) => eprintln!("failed to create window for {}: {e}", inst.id),
                     }
                 }
             }
@@ -899,22 +907,6 @@ pub fn run() {
                 logged_in: Mutex::new(HashMap::new()),
                 busy: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
-            });
-
-            let handle = app.handle().clone();
-            window.on_window_event(move |event| {
-                if let WindowEvent::Resized(_) = event {
-                    let state = handle.state::<AppState>();
-                    let Some(win) = handle.get_window("main") else { return };
-                    let Ok(sz) = window_logical_size(&win) else { return };
-                    let active = state.active.lock().unwrap().clone();
-                    if let Some(id) = active {
-                        if let Some(wv) = state.webviews.lock().unwrap().get(&id) {
-                            let _ = wv.set_position(LogicalPosition::new(0.0, 0.0));
-                            let _ = wv.set_size(sz);
-                        }
-                    }
-                }
             });
 
             Ok(())

@@ -349,13 +349,9 @@ export default function App() {
     invoke("set_active_channel", { channelId: id }).catch(() => {});
   }, []);
 
-  const switchView = useCallback(
-    (v: "chat" | "config") => {
-      setActive(null);
-      setView(v);
-    },
-    [setActive],
-  );
+  const switchView = useCallback((v: "chat" | "config") => {
+    setView(v);
+  }, []);
 
   const onCite = useCallback((r: RoundReply) => {
     setCitation(r);
@@ -595,8 +591,8 @@ export default function App() {
             >
               <button
                 className="channel-btn"
-                title={active ? "收起" : "放大查看/操作"}
-                onClick={() => setActive(active ? null : ch.id)}
+                title={active ? "窗口已打开（点此聚焦）" : "打开渠道窗口"}
+                onClick={() => setActive(ch.id)}
               >
                 <span className="dot" style={{ background: ch.color }} />
                 <span className="channel-name">{ch.label}</span>
