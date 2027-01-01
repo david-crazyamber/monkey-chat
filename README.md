@@ -1,13 +1,15 @@
 # Monkey Chat
 
-本地多 AI 汇总聊天软件。你只和自己的 Agent 对话（pi-agent-core + 你自己的 LLM API key），Agent 把同一个问题派发给多个 AI 聊天站（channel），再对比它们的回答给出汇总。回答里带【频道名】引用，点击引用可以查看该频道当时给出的原始回答。
+本地多 AI 汇总聊天软件。分级结构：**聊天室 → BOT → 渠道**。你在聊天室里和一个 BOT 对话，BOT 需要多方求证时把问题派发给它挂的 AI 聊天站（元宝、豆包、DeepSeek、千问）渠道，再对比汇总，回答里带【频道名】引用，点击可查看该频道的原始回答。
 
 ## 现在的样子
 
-- **技术栈**：Tauri 2（Rust 壳）+ React/TS/Vite 前端 + `@mariozechner/pi-agent-core` / `pi-ai` + 注入 JS 适配器
-- **渠道**：内置 4 种渠道类型（腾讯元宝、豆包、DeepSeek、千问）。渠道实例由你自己建：侧边栏「＋ 新建渠道」选类型，可以给不同账号各建一个（比如两个 DeepSeek 渠道用不同手机号登录）。每个渠道实例有独立窗口和独立的浏览器数据（登录状态互不影响），也可删除（同时清除其登录数据）
-- **绑定**：每个渠道前面的勾选框表示「参与这个 Agent 聊天的汇总」，勾上的渠道才会被派发问题
-- **布局**：左侧是 Agent 聊天界面，右侧是 Agent 和渠道实例按钮列表，每个显示状态（加载中 / 未登录 / 已登录 / 工作中）。点频道按钮把它放大铺满左侧区域，可以登录或直接打字对话；点「Agent」按钮回到自己的聊天。点回答里的引用也会弹出对应渠道窗口并弹出原始回答
+- **技术栈**：Tauri 2（Rust 壳）+ React/TS/Vite 前端 + `@mariozechner/pi-agent-core` / `pi-ai` + `@xyflow/react`（配置画布）+ 注入 JS 适配器
+- **BOT**：有名字、LLM 配置（自定义 Anthropic / 自定义 OpenAI 协议、Base URL、模型、API Key）、系统提示词（可回显编辑）
+- **渠道**：内置 4 种渠道类型（元宝、豆包、DeepSeek、千问）。渠道实例挂在某个 BOT 下面，可以建多个（不同账号各建一个）；每个实例有独立窗口和独立浏览器数据（登录状态互不影响）。支持断开（保留登录）、重连、删除（清除登录数据）
+- **聊天室**：一个有名字的专题对话，绑定一个 BOT（首期）。每个聊天室有会话列表，可「新对话」；同一会话内追问，渠道那边延续同一个对话；新会话再派发时，渠道会先开新对话
+- **配置画布**（侧边栏「配置」）：聊天室、BOT、渠道三层节点，用连线表达绑定关系；在画布上可给 BOT 加渠道、点渠道节点放大窗口登录、连/断线、删除
+- **聊天界面**（侧边栏「聊天」）：右侧侧边栏列出当前聊天室 BOT 的渠道和状态（加载中 / 未登录 / 已登录 / 工作中）；点渠道可放大窗口登录或直接对话，点「聊天」收回
 - **平台**：目前只做 macOS
 
 ## 开发
@@ -20,38 +22,43 @@ pnpm tauri dev     # 开发模式
 pnpm tauri build   # 打包 dmg
 ```
 
-首次使用：右上角「设置」里填 LLM 配置。接口协议只有两个选项：自定义 Anthropic（Messages）和自定义 OpenAI（Chat Completions）；默认是 Anthropic，Base URL 默认 `https://ark.cn-beijing.volces.com/api/coding`，模型 ID 预置 `doubao-seed-evolving`（也可手输其他 ID），只需填入 API key。右侧频道窗口第一次打开时，如需登录请直接在窗口内登录。
+首次使用是空状态引导：新建聊天室 → 选 BOT（没有就新建 BOT，表单会带入旧设置里的 Base URL / 模型 / API Key）→ 给 BOT 加渠道 → 点渠道节点放大窗口登录。BOT 的协议只有两个选项：自定义 Anthropic（Messages）和自定义 OpenAI（Chat Completions）。
 
 ## 结构
 
 ```
-src/                     前端：聊天 UI、pi-agent-core Agent、引用渲染
+src/                     前端
+  App.tsx                聊天视图（聊天室 / 会话 / 侧边栏）、状态管理
+  ConfigCanvas.tsx       配置画布（React Flow 节点 + BOT 表单 + 房间模态框）
   agent.ts               Agent 配置 + ask_channels 工具（调用 Rust 的 ask_channel）
-  settings.ts            设置读写（目前存在 localStorage）
-  App.tsx                页面布局与状态
+  settings.ts            协议默认值、旧设置（用于新建 BOT 预填）
 src-tauri/
-  channels.json          4 种渠道类型的 URL 与适配器配置（选择器、超时）
-  src/driver.js          通用页面自动化脚本（找输入框、写入、发送、等回答、提取）
-  src/lib.rs             Rust 壳：渠道实例管理（建/删/持久化）、子 webview、ask_channel
+  channels.json          4 种渠道类型的 URL 与适配器配置（选择器、超时、新对话地址）
+  src/driver.js          通用页面自动化脚本（逐字模拟输入、发送、等回答、提取）
+  src/reset.js           开新对话脚本（点新对话按钮，或跳转到新对话地址）
+  src/probe.js           登录状态探测 + 处理 __TAURI__ 全局
+  src/lib.rs             Rust 壳：房间/BOT/渠道数据持久化、子 webview、ask_channel、会话对齐
   capabilities/          Tauri 权限（主窗口、频道页面的 IPC）
 ```
 
-渠道实例列表保存在 `~/Library/Application Support/com.monkeychat.app/instances.json`，每个实例记着类型、显示名和一个独立的 profile UUID（`profile_identifier` 让每个 webview 用独立的持久化 cookie/storage）。
+数据保存在 `~/Library/Application Support/com.monkeychat.app/data.json`（房间、BOT、渠道及每个渠道的 profile UUID 和上次使用的会话）。每个渠道实例用 `profile_identifier` 分配独立的持久化 cookie/storage。
 
 ## 适配器怎么调
 
-站点改版导致某个频道失效时，只需要改选择器配置：`src-tauri/channels.json`。
+站点改版导致某个渠道失效时，只需要改选择器配置：`src-tauri/channels.json`。
 不想重新编译的话，把它复制到 `~/Library/Application Support/com.monkeychat.app/channels.json` 再改，程序会优先读这份。
 
-每个频道的 CSS 选择器候选：
+每个渠道类型的配置项：
 
 - `input`：输入框（textarea 或 contenteditable）
 - `send`：发送按钮（找不到时退回模拟 Enter 键）
-- `assistant`：每条 AI 回答的容器，脚本对比发送前后的数量变化取最新一条
-- `loggedIn`：登录后页面上才有的元素（用于侧边栏的登录状态显示）
+- `assistant`：每条 AI 回答的容器，脚本对比发送前后的数量变化取最新一条（找不到时退回整页文本增量）
+- `loggedIn`：登录后页面上才有的元素（侧边栏登录状态显示）
+- `newChat` / `newChatUrl`：开新对话的按钮选择器 / 新对话地址（当前默认走地址）
 
 ## 已知事项
 
 - 4 个站点的默认选择器基于公开页面结构写的，未经逐个登录实测，首次使用可能要按上面的方法核对一次。
-- API key 目前保存在 localStorage，后续会迁到 Keychain。
+- 聊天会话（对话记录）目前只在内存里，重启后不保留；BOT、聊天室、渠道配置会持久化。
+- 画布节点自动布局，暂不支持拖拽记忆位置。
 - LLM 请求经 Tauri HTTP 插件发出（绕过 webview 的 CORS 限制）。

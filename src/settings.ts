@@ -8,22 +8,20 @@ export const CUSTOM_ANTHROPIC_MODELS = ["doubao-seed-evolving"];
 export const CUSTOM_ANTHROPIC_DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/coding";
 export const CUSTOM_OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
 
-export interface Settings {
+const LEGACY_KEY = "monkeychat.settings.v1";
+
+export interface LegacySettings {
   provider: ProviderId;
   modelId: string;
   apiKey: string;
   customBaseUrl: string;
-  selectedChannels: string[];
 }
 
-const KEY = "monkeychat.settings.v1";
-
-export const DEFAULT_SETTINGS: Settings = {
+const LEGACY_DEFAULTS: LegacySettings = {
   provider: CUSTOM_ANTHROPIC,
   modelId: CUSTOM_ANTHROPIC_MODELS[0],
   apiKey: "",
   customBaseUrl: CUSTOM_ANTHROPIC_DEFAULT_BASE_URL,
-  selectedChannels: [],
 };
 
 export function providerLabel(p: string): string {
@@ -38,25 +36,26 @@ export function modelSuggestions(provider: ProviderId): string[] {
   return provider === CUSTOM_ANTHROPIC ? CUSTOM_ANTHROPIC_MODELS : [];
 }
 
-export function loadSettings(): Settings {
+// The old single-agent settings are only read now to prefill new bots.
+export function loadLegacySettings(): LegacySettings {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(LEGACY_KEY);
     if (raw) {
-      const saved = JSON.parse(raw) as Partial<Settings>;
-      const merged: Settings = { ...DEFAULT_SETTINGS, ...saved };
-      if (!CUSTOM_PROVIDERS.includes(merged.provider)) {
-        merged.provider = DEFAULT_SETTINGS.provider;
-        merged.customBaseUrl = DEFAULT_SETTINGS.customBaseUrl;
+      const saved = JSON.parse(raw) as Partial<LegacySettings>;
+      const merged: LegacySettings = { ...LEGACY_DEFAULTS, ...saved };
+      if (merged.provider !== CUSTOM_ANTHROPIC && merged.provider !== CUSTOM_OPENAI) {
+        merged.provider = LEGACY_DEFAULTS.provider;
+        merged.customBaseUrl = LEGACY_DEFAULTS.customBaseUrl;
         if (!merged.modelId || merged.modelId === "doubao-seed-2.1-lite" || merged.modelId === "glm-5.3-flash") {
-          merged.modelId = DEFAULT_SETTINGS.modelId;
+          merged.modelId = LEGACY_DEFAULTS.modelId;
         }
       }
       if (merged.provider === CUSTOM_ANTHROPIC) {
         if (!merged.customBaseUrl || merged.customBaseUrl === "https://ark.cn-beijing.volces.com/api/plan") {
-          merged.customBaseUrl = DEFAULT_SETTINGS.customBaseUrl;
+          merged.customBaseUrl = LEGACY_DEFAULTS.customBaseUrl;
         }
         if (!merged.modelId || merged.modelId === "doubao-seed-2.1-lite" || merged.modelId === "glm-5.3-flash") {
-          merged.modelId = DEFAULT_SETTINGS.modelId;
+          merged.modelId = LEGACY_DEFAULTS.modelId;
         }
       }
       return merged;
@@ -64,9 +63,5 @@ export function loadSettings(): Settings {
   } catch {
     // ignore corrupted settings
   }
-  return { ...DEFAULT_SETTINGS };
-}
-
-export function saveSettings(s: Settings) {
-  localStorage.setItem(KEY, JSON.stringify(s));
+  return { ...LEGACY_DEFAULTS };
 }

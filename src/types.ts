@@ -1,16 +1,48 @@
+export interface ChannelTypeInfo {
+  id: string;
+  label: string;
+  url: string;
+  color: string;
+}
+
 export interface ChannelInfo {
   id: string;
   type: string;
   label: string;
   url: string;
   color: string;
+  botId: string | null;
 }
 
-export interface ChannelTypeInfo {
+export interface Bot {
   id: string;
-  label: string;
-  url: string;
-  color: string;
+  name: string;
+  provider: string;
+  baseUrl: string;
+  modelId: string;
+  apiKey: string;
+  systemPrompt: string;
+}
+
+export interface BotInput {
+  name: string;
+  provider: string;
+  baseUrl: string;
+  modelId: string;
+  apiKey: string;
+  systemPrompt: string;
+}
+
+export interface Room {
+  id: string;
+  name: string;
+  botIds: string[];
+}
+
+export interface AppDataDto {
+  rooms: Room[];
+  bots: Bot[];
+  channels: ChannelInfo[];
 }
 
 export interface ChannelReply {

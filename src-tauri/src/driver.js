@@ -1,4 +1,5 @@
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const rand = (a, b) => a + Math.random() * (b - a);
 
 const reply = (ok, text, error) => {
   try {
@@ -42,30 +43,52 @@ const waitFor = async (fn, timeoutMs, intervalMs) => {
   return null;
 };
 
-const setInput = (el, text) => {
+// Type text like a human: per-character keyboard events with small random delays.
+const typeInto = async (el, text) => {
   el.focus();
-  if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") {
-    const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-    const setter = Object.getOwnPropertyDescriptor(proto, "value").set;
-    setter.call(el, text);
+  const isText = el.tagName === "TEXTAREA" || el.tagName === "INPUT";
+  const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = isText ? Object.getOwnPropertyDescriptor(proto, "value").set : null;
+
+  if (isText) {
+    setter.call(el, "");
     el.dispatchEvent(new Event("input", { bubbles: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true }));
-    return;
+  } else {
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    try {
+      document.execCommand("delete", false);
+    } catch (_e) {}
   }
-  // contenteditable
-  const selection = window.getSelection();
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  selection.removeAllRanges();
-  selection.addRange(range);
-  let ok = false;
-  try {
-    ok = document.execCommand("insertText", false, text);
-  } catch (_e) {}
-  if (!ok || !(el.innerText || "").trim()) {
-    el.textContent = text;
-    el.dispatchEvent(new InputEvent("input", { bubbles: true, data: text, inputType: "insertText" }));
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const opts = { key: ch, bubbles: true, cancelable: true };
+    el.dispatchEvent(new KeyboardEvent("keydown", opts));
+    el.dispatchEvent(new KeyboardEvent("keypress", opts));
+    if (isText) {
+      setter.call(el, text.slice(0, i + 1));
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    } else {
+      try {
+        const ok = document.execCommand("insertText", false, ch);
+        if (!ok) {
+          el.textContent = text.slice(0, i + 1);
+          el.dispatchEvent(new InputEvent("input", { bubbles: true, data: ch, inputType: "insertText" }));
+        }
+      } catch (_e) {
+        el.textContent = text.slice(0, i + 1);
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, data: ch, inputType: "insertText" }));
+      }
+    }
+    el.dispatchEvent(new KeyboardEvent("keyup", opts));
+    await sleep(rand(30, 110));
+    if (Math.random() < 0.08) await sleep(rand(200, 500));
   }
+  if (isText) el.dispatchEvent(new Event("change", { bubbles: true }));
 };
 
 (async () => {
@@ -76,7 +99,7 @@ const setInput = (el, text) => {
     const beforeNodes = findAll(cfg.assistant).length;
     const beforeBody = document.body.innerText || "";
 
-    setInput(input, prompt);
+    await typeInto(input, prompt);
     await sleep(400);
 
     const hasNewNode = () => findAll(cfg.assistant).length > beforeNodes;

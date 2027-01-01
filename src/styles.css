@@ -452,3 +452,155 @@ button.primary.danger {
 .footnote {
   word-break: break-all;
 }
+
+.view-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.view-tab {
+  flex: 1;
+  font-size: 13px;
+  padding: 5px 0;
+  border-radius: 6px;
+}
+
+.view-tab.active {
+  background: #fff1e4;
+  border-color: #e8873a;
+  color: #b45309;
+  font-weight: 600;
+}
+
+.panel-sub {
+  font-size: 12px;
+  color: #6b7280;
+  padding: 0 2px;
+}
+
+.onboarding {
+  text-align: center;
+}
+
+.config-view {
+  flex: 1;
+  min-width: 0;
+  height: 100vh;
+  margin-right: 240px;
+  display: flex;
+  flex-direction: column;
+}
+
+.config-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 16px;
+  border-bottom: 1px solid #e5e7eb;
+  flex: 0 0 auto;
+}
+
+.config-canvas {
+  flex: 1;
+  min-height: 0;
+  background: #fafafa;
+}
+
+.flow-node {
+  width: 220px;
+  background: #fff;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  padding: 10px;
+  font-size: 12px;
+  color: #1f2329;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.flow-node.active {
+  border-color: #e8873a;
+  box-shadow: 0 0 0 2px rgba(232, 135, 58, 0.3);
+}
+
+.room-node {
+  border-left: 3px solid #e8873a;
+}
+
+.bot-node {
+  border-left: 3px solid #4f46e5;
+}
+
+.channel-node {
+  border-left: 3px solid #9ca3af;
+}
+
+.flow-node-title {
+  font-weight: 700;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow-node-sub {
+  color: #6b7280;
+  font-size: 11px;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow-channel-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.flow-channel-head .channel-state {
+  margin-left: auto;
+}
+
+.flow-node-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.flow-node-actions button {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+button.danger-text {
+  color: #b91c1c;
+  border-color: transparent;
+  background: transparent;
+}
+
+.pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pick-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 8px 10px;
+}
+
+.pick-item:hover {
+  border-color: #e8873a;
+}
+
+.bot-form textarea {
+  font: inherit;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  padding: 6px 8px;
+  resize: vertical;
+}
