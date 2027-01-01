@@ -14,7 +14,7 @@ import {
   saveSettings,
 } from "./settings";
 import type { ProviderId, Settings } from "./settings";
-import type { ChannelInfo, RoundDetails, RoundReply } from "./types";
+import type { ChannelInfo, ChannelStatus, RoundDetails, RoundReply } from "./types";
 
 type AnyMessage = UserMessage | AssistantMessage | ToolResultMessage;
 
@@ -225,6 +225,8 @@ export default function App() {
   const [citation, setCitation] = useState<RoundReply | null>(null);
   const [highlight, setHighlight] = useState<string | null>(null);
   const [status, setStatus] = useState("");
+  const [statuses, setStatuses] = useState<Record<string, ChannelStatus>>({});
+  const [activeChannel, setActiveChannel] = useState<string | null>(null);
   const agentRef = useRef<Agent | null>(null);
 
   const updateSettings = (next: Settings) => {
@@ -289,10 +291,37 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings.provider, settings.modelId, settings.apiKey, settings.customBaseUrl, channels]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const poll = () => {
+      invoke<ChannelStatus[]>("get_channel_statuses")
+        .then((list) => {
+          if (cancelled) return;
+          const map: Record<string, ChannelStatus> = {};
+          for (const s of list) map[s.id] = s;
+          setStatuses(map);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const timer = window.setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const setActive = (id: string | null) => {
+    setActiveChannel(id);
+    invoke("set_active_channel", { channelId: id }).catch((e) => setError(String(e)));
+  };
+
   const onCite = useCallback((r: RoundReply) => {
     setCitation(r);
     setHighlight(r.channelId);
     window.setTimeout(() => setHighlight((cur) => (cur === r.channelId ? null : cur)), 5000);
+    setActiveChannel(r.channelId);
+    invoke("set_active_channel", { channelId: r.channelId }).catch(() => {});
   }, []);
 
   const send = async () => {
@@ -365,23 +394,35 @@ export default function App() {
         </div>
       </div>
 
-      <div className="channel-panel">
+      <aside className="channel-panel">
+        <div className="panel-title">频道</div>
         {channels.map((ch) => {
           const selected = settings.selectedChannels.includes(ch.id);
+          const st = statuses[ch.id];
+          const busy = !!st?.busy;
+          const loggedIn = st ? st.loggedIn : null;
+          const active = activeChannel === ch.id;
+          const stateKey = busy ? "busy" : loggedIn === true ? "in" : loggedIn === false ? "out" : "loading";
+          const stateText = busy ? "工作中" : loggedIn === true ? "已登录" : loggedIn === false ? "未登录" : "加载中";
           return (
-            <section key={ch.id} className={"channel-tile" + (highlight === ch.id ? " highlight" : "")}>
-              <header className="channel-head">
-                <label className="channel-check">
-                  <input type="checkbox" checked={selected} onChange={() => toggleChannel(ch.id)} />
-                </label>
+            <div
+              key={ch.id}
+              className={"channel-item" + (active ? " active" : "") + (highlight === ch.id ? " highlight" : "")}
+            >
+              <label className="channel-check" title="是否参与汇总">
+                <input type="checkbox" checked={selected} onChange={() => toggleChannel(ch.id)} />
+              </label>
+              <button className="channel-btn" onClick={() => setActive(active ? null : ch.id)}>
                 <span className="dot" style={{ background: ch.color }} />
                 <span className="channel-name">{ch.label}</span>
-              </header>
-              <div className="channel-body">窗口加载中…如空白或要求登录，请在该窗口内完成登录</div>
-            </section>
+                <span className={"channel-state state-" + stateKey}>{stateText}</span>
+                <span className="channel-expand">{active ? "收起" : "放大"}</span>
+              </button>
+            </div>
           );
         })}
-      </div>
+        <div className="panel-hint">点频道可放大窗口，在里面登录或直接对话</div>
+      </aside>
 
       {showSettings ? (
         <SettingsModal

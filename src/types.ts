@@ -26,3 +26,10 @@ export interface RoundDetails {
   results: RoundReply[];
   ms: number;
 }
+
+export interface ChannelStatus {
+  id: string;
+  loggedIn: boolean | null;
+  busy: boolean;
+  active: boolean;
+}
