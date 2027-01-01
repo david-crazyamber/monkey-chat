@@ -184,6 +184,8 @@ interface ChannelNodeData {
   status?: ChannelStatus;
   active: boolean;
   onToggle: () => void;
+  onRename: (label: string) => void;
+  onDuplicate: () => void;
   onDelete: () => void;
 }
 
@@ -261,12 +263,13 @@ function ChannelNode({ data }: NodeProps) {
       <Handle type="target" position={Position.Left} />
       <div className="flow-channel-head">
         <span className="dot" style={{ background: d.channel.color }} />
-        <span className="flow-node-title">{d.channel.label}</span>
+        <NameInput value={d.channel.label} onCommit={d.onRename} />
         <span className={"channel-state state-" + st.key}>{st.text}</span>
       </div>
       <div className="flow-node-sub">{d.channel.type}</div>
       <div className="flow-node-actions">
         <button onClick={d.onToggle}>{d.active ? "收起" : "放大登录"}</button>
+        <button onClick={d.onDuplicate}>复制</button>
         <button className="danger-text" onClick={d.onDelete}>
           删除
         </button>
@@ -359,6 +362,12 @@ export default function ConfigCanvas({
             status: statuses[ch.id],
             active: activeChannelId === ch.id,
             onToggle: () => onToggleChannel(ch.id),
+            onRename: (label: string) => {
+              void invoke("rename_channel", { channelId: ch.id, label }).then(reload);
+            },
+            onDuplicate: () => {
+              void invoke("duplicate_channel", { channelId: ch.id }).then(reload);
+            },
             onDelete: () => {
               void invoke("remove_channel", { channelId: ch.id }).then(reload);
             },
@@ -417,6 +426,12 @@ export default function ConfigCanvas({
           status: statuses[ch.id],
           active: activeChannelId === ch.id,
           onToggle: () => onToggleChannel(ch.id),
+          onRename: (label: string) => {
+            void invoke("rename_channel", { channelId: ch.id, label }).then(reload);
+          },
+          onDuplicate: () => {
+            void invoke("duplicate_channel", { channelId: ch.id }).then(reload);
+          },
           onDelete: () => {
             void invoke("remove_channel", { channelId: ch.id }).then(reload);
           },

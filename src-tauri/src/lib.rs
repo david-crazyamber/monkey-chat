@@ -509,6 +509,81 @@ fn create_channel(
 }
 
 #[tauri::command]
+fn rename_channel(state: tauri::State<AppState>, channel_id: String, label: String) -> Result<(), String> {
+    let mut data = state.data.lock().unwrap();
+    let ch = data
+        .channels
+        .iter_mut()
+        .find(|c| c.id == channel_id)
+        .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
+    if !label.trim().is_empty() {
+        ch.label = label.trim().to_string();
+    }
+    drop(data);
+    save_data(&state);
+    Ok(())
+}
+
+#[tauri::command]
+fn duplicate_channel(
+    window: tauri::Window,
+    state: tauri::State<AppState>,
+    channel_id: String,
+) -> Result<ChannelInfo, String> {
+    let (orig, ty) = {
+        let data = state.data.lock().unwrap();
+        let orig = data
+            .channels
+            .iter()
+            .find(|c| c.id == channel_id)
+            .cloned()
+            .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
+        let ty = state
+            .types
+            .iter()
+            .find(|t| t.id == orig.kind)
+            .cloned()
+            .ok_or_else(|| format!("未知渠道类型: {}", orig.kind))?;
+        (orig, ty)
+    };
+    let profile = uuid::Uuid::new_v4().to_string();
+    let id = format!("{}-{}", orig.kind, &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let label = {
+        let data = state.data.lock().unwrap();
+        let mut n = 1;
+        let mut cand = format!("{} 副本", orig.label);
+        while data.channels.iter().any(|c| c.label == cand) {
+            n += 1;
+            cand = format!("{} 副本 {}", orig.label, n);
+        }
+        cand
+    };
+    let inst = ChannelInstance {
+        id: id.clone(),
+        kind: orig.kind.clone(),
+        label: label.clone(),
+        profile,
+        bot_id: None,
+        last_session: None,
+    };
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
+    let wv = create_channel_webview(&window, &ty, &inst, sz)?;
+    state.webviews.lock().unwrap().insert(id.clone(), wv);
+    state.data.lock().unwrap().channels.push(inst);
+    save_data(&state);
+    Ok(ChannelInfo {
+        id,
+        kind: orig.kind,
+        label,
+        url: ty.url,
+        color: ty.color,
+        bot_id: None,
+    })
+}
+
+#[tauri::command]
 fn connect_channel(
     state: tauri::State<AppState>,
     channel_id: String,
@@ -742,6 +817,8 @@ pub fn run() {
             update_bot,
             delete_bot,
             create_channel,
+            rename_channel,
+            duplicate_channel,
             connect_channel,
             remove_channel,
             ask_channel,
