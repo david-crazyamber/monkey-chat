@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
-import { ReactFlow, Background, Handle, Position } from "@xyflow/react";
-import type { Edge, Node, NodeProps } from "@xyflow/react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ReactFlow, Background, Handle, Position, useEdgesState, useNodesState } from "@xyflow/react";
+import type { Connection, Edge, Node, NodeProps, ReactFlowInstance } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { invoke } from "@tauri-apps/api/core";
 import { DEFAULT_SYSTEM_PROMPT } from "./agent";
@@ -17,7 +17,7 @@ import type { Bot, BotInput, ChannelInfo, ChannelStatus, ChannelTypeInfo, Room }
 export function legacyBotDefaults(): BotInput {
   const s = loadLegacySettings();
   return {
-    name: "BOT",
+    name: "",
     provider: s.provider,
     baseUrl: s.customBaseUrl || defaultBaseUrl(s.provider),
     modelId: s.modelId,
@@ -26,9 +26,9 @@ export function legacyBotDefaults(): BotInput {
   };
 }
 
-function botToInput(bot: Bot): BotInput {
+function botToInput(bot: Bot, name?: string): BotInput {
   return {
-    name: bot.name,
+    name: name ?? bot.name,
     provider: bot.provider,
     baseUrl: bot.baseUrl,
     modelId: bot.modelId,
@@ -42,24 +42,19 @@ export function BotFormModal({
   onClose,
   onSaved,
 }: {
-  bot?: Bot;
+  bot: Bot;
   onClose: () => void;
-  onSaved: (saved: Bot | null) => void;
+  onSaved: () => void;
 }) {
-  const [draft, setDraft] = useState<BotInput>(() => (bot ? botToInput(bot) : legacyBotDefaults()));
+  const [draft, setDraft] = useState<BotInput>(() => botToInput(bot));
   const [err, setErr] = useState("");
   const provider = draft.provider as ProviderId;
   const suggestions = modelSuggestions(provider);
 
   const save = async () => {
     try {
-      if (bot) {
-        await invoke("update_bot", { botId: bot.id, input: draft });
-        onSaved(null);
-      } else {
-        const created = await invoke<Bot>("create_bot", { input: draft });
-        onSaved(created);
-      }
+      await invoke("update_bot", { botId: bot.id, input: draft });
+      onSaved();
     } catch (e) {
       setErr(String(e));
     }
@@ -69,7 +64,7 @@ export function BotFormModal({
     <div className="modal-mask" onClick={onClose}>
       <div className="modal bot-form" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <strong>{bot ? "BOT 设置" : "新建 BOT"}</strong>
+          <strong>BOT 设置</strong>
         </div>
         <label className="field">
           <span>名称</span>
@@ -145,85 +140,25 @@ export function BotFormModal({
   );
 }
 
-export function NewRoomModal({
-  bots,
-  onClose,
-  onCreated,
-}: {
-  bots: Bot[];
-  onClose: () => void;
-  onCreated: (room: Room) => void;
-}) {
-  const [name, setName] = useState("");
-  const [localBots, setLocalBots] = useState<Bot[]>(bots);
-  const [botId, setBotId] = useState(bots[0]?.id ?? "");
-  const [showBotForm, setShowBotForm] = useState(false);
-  const [err, setErr] = useState("");
-
-  const create = async () => {
-    if (!botId) {
-      setErr("先选择一个 BOT");
-      return;
-    }
-    try {
-      const room = await invoke<Room>("create_room", { name, botId });
-      onCreated(room);
-    } catch (e) {
-      setErr(String(e));
-    }
+function NameInput({ value, onCommit }: { value: string; onCommit: (name: string) => void }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    const v = draft.trim();
+    if (v && v !== value) onCommit(v);
+    else setDraft(value);
   };
-
-  if (showBotForm) {
-    return (
-      <BotFormModal
-        onClose={() => setShowBotForm(false)}
-        onSaved={(created) => {
-          if (created) {
-            setLocalBots((prev) => [...prev, created]);
-            setBotId(created.id);
-          }
-          setShowBotForm(false);
-        }}
-      />
-    );
-  }
-
   return (
-    <div className="modal-mask" onClick={onClose}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-head">
-          <strong>新建聊天室</strong>
-        </div>
-        <label className="field">
-          <span>聊天室名称</span>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="比如：游戏调研" />
-        </label>
-        <label className="field">
-          <span>选择 BOT</span>
-          {localBots.length ? (
-            <select value={botId} onChange={(e) => setBotId(e.target.value)}>
-              {localBots.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <div className="muted">还没有 BOT，先新建一个。</div>
-          )}
-        </label>
-        <button className="new-channel-btn" onClick={() => setShowBotForm(true)}>
-          ＋ 新建 BOT
-        </button>
-        {err ? <div className="msg-error">{err}</div> : null}
-        <div className="modal-actions">
-          <button onClick={onClose}>取消</button>
-          <button className="primary" disabled={!botId} onClick={() => void create()}>
-            创建
-          </button>
-        </div>
-      </div>
-    </div>
+    <input
+      className="flow-name-input"
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+      }}
+      onClick={(e) => e.stopPropagation()}
+    />
   );
 }
 
@@ -231,14 +166,16 @@ interface RoomNodeData {
   room: Room;
   bot: Bot | null;
   onChat: () => void;
-  onPickBot: () => void;
+  onRename: (name: string) => void;
   onDelete: () => void;
 }
 
 interface BotNodeData {
   bot: Bot;
+  types: ChannelTypeInfo[];
+  onRename: (name: string) => void;
   onSettings: () => void;
-  onAddChannel: () => void;
+  onAddChannel: (kind: string) => void;
   onDelete: () => void;
 }
 
@@ -247,8 +184,6 @@ interface ChannelNodeData {
   status?: ChannelStatus;
   active: boolean;
   onToggle: () => void;
-  onDisconnect: () => void;
-  onConnect: () => void;
   onDelete: () => void;
 }
 
@@ -263,11 +198,12 @@ function RoomNode({ data }: NodeProps) {
   const d = data as unknown as RoomNodeData;
   return (
     <div className="flow-node room-node">
-      <div className="flow-node-title">{d.room.name}</div>
-      <div className="flow-node-sub">{d.bot ? `BOT：${d.bot.name}` : "未选择 BOT"}</div>
+      <NameInput value={d.room.name} onCommit={d.onRename} />
+      <div className="flow-node-sub">{d.bot ? `BOT：${d.bot.name}` : "未连接 BOT（拖线到 BOT）"}</div>
       <div className="flow-node-actions">
-        <button onClick={d.onChat}>进入聊天</button>
-        <button onClick={d.onPickBot}>{d.bot ? "换 BOT" : "选 BOT"}</button>
+        <button onClick={d.onChat} disabled={!d.bot}>
+          进入聊天
+        </button>
         <button className="danger-text" onClick={d.onDelete}>
           删除
         </button>
@@ -279,21 +215,39 @@ function RoomNode({ data }: NodeProps) {
 
 function BotNode({ data }: NodeProps) {
   const d = data as unknown as BotNodeData;
+  const [menuOpen, setMenuOpen] = useState(false);
   return (
     <div className="flow-node bot-node">
       <Handle type="target" position={Position.Left} />
-      <div className="flow-node-title">{d.bot.name}</div>
+      <NameInput value={d.bot.name} onCommit={d.onRename} />
       <div className="flow-node-sub">
         {d.bot.modelId || "未设模型"}
         {d.bot.apiKey ? "" : "（未填 Key）"}
       </div>
       <div className="flow-node-actions">
         <button onClick={d.onSettings}>设置</button>
-        <button onClick={d.onAddChannel}>＋ 渠道</button>
+        <button onClick={() => setMenuOpen((v) => !v)}>＋ 渠道</button>
         <button className="danger-text" onClick={d.onDelete}>
           删除
         </button>
       </div>
+      {menuOpen ? (
+        <div className="flow-menu">
+          {d.types.map((t) => (
+            <button
+              key={t.id}
+              className="flow-menu-item"
+              onClick={() => {
+                setMenuOpen(false);
+                d.onAddChannel(t.id);
+              }}
+            >
+              <span className="dot" style={{ background: t.color }} />
+              {t.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       <Handle type="source" position={Position.Right} />
     </div>
   );
@@ -313,11 +267,6 @@ function ChannelNode({ data }: NodeProps) {
       <div className="flow-node-sub">{d.channel.type}</div>
       <div className="flow-node-actions">
         <button onClick={d.onToggle}>{d.active ? "收起" : "放大登录"}</button>
-        {d.channel.botId ? (
-          <button onClick={d.onDisconnect}>断开</button>
-        ) : (
-          <button onClick={d.onConnect}>连接</button>
-        )}
         <button className="danger-text" onClick={d.onDelete}>
           删除
         </button>
@@ -349,64 +298,59 @@ export default function ConfigCanvas({
   onToggleChannel: (id: string) => void;
   onSelectRoom: (roomId: string) => void;
 }) {
-  const [newRoomOpen, setNewRoomOpen] = useState(false);
-  const [pickBotRoom, setPickBotRoom] = useState<Room | null>(null);
-  const [pendingRoomForNewBot, setPendingRoomForNewBot] = useState<Room | null>(null);
-  const [botForm, setBotForm] = useState<{ bot?: Bot } | null>(null);
-  const [addChannelBot, setAddChannelBot] = useState<Bot | null>(null);
-  const [connectTarget, setConnectTarget] = useState<ChannelInfo | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ kind: "room" | "bot" | "channel"; id: string; name: string } | null>(
-    null,
-  );
+  const [botForm, setBotForm] = useState<Bot | null>(null);
   const [err, setErr] = useState("");
 
-  const confirmDelete = async () => {
-    if (!deleteTarget) return;
+  const createRoom = async () => {
     try {
-      if (deleteTarget.kind === "room") await invoke("delete_room", { roomId: deleteTarget.id });
-      else if (deleteTarget.kind === "bot") await invoke("delete_bot", { botId: deleteTarget.id });
-      else await invoke("remove_channel", { channelId: deleteTarget.id });
-      setDeleteTarget(null);
+      await invoke("create_room", { name: "", botId: null });
       await reload();
     } catch (e) {
       setErr(String(e));
     }
   };
 
-  const createChannel = async (bot: Bot, kind: string) => {
+  const createBot = async () => {
     try {
-      await invoke("create_channel", { botId: bot.id, kind, label: null });
-      setAddChannelBot(null);
+      await invoke("create_bot", { input: legacyBotDefaults() });
       await reload();
     } catch (e) {
       setErr(String(e));
     }
   };
 
-  const { nodes, edges } = useMemo(() => {
-    const nodes: Node[] = [];
-    const edges: Edge[] = [];
+  const { layoutNodes, layoutEdges } = useMemo(() => {
+    const layoutNodes: Node[] = [];
+    const layoutEdges: Edge[] = [];
     const X_ROOM = 0;
-    const X_BOT = 360;
-    const X_CH = 720;
+    const X_BOT = 380;
+    const X_CH = 760;
     let cursor = 40;
     const placedBots = new Set<string>();
 
     const placeBotWithChannels = (bot: Bot) => {
       const chs = channels.filter((c) => c.botId === bot.id);
-      nodes.push({
+      layoutNodes.push({
         id: `bot-${bot.id}`,
         type: "bot",
         position: { x: X_BOT, y: cursor + 10 },
         data: {
           bot,
-          onSettings: () => setBotForm({ bot }),
-          onAddChannel: () => setAddChannelBot(bot),
-          onDelete: () => setDeleteTarget({ kind: "bot", id: bot.id, name: bot.name }),
+          types,
+          onRename: (name: string) => {
+            void invoke("update_bot", { botId: bot.id, input: botToInput(bot, name) }).then(reload);
+          },
+          onSettings: () => setBotForm(bot),
+          onAddChannel: (kind: string) => {
+            void invoke("create_channel", { botId: bot.id, kind, label: null }).then(reload);
+          },
+          onDelete: () => {
+            void invoke("delete_bot", { botId: bot.id }).then(reload);
+          },
         },
       });
       chs.forEach((ch, i) => {
-        nodes.push({
+        layoutNodes.push({
           id: `channel-${ch.id}`,
           type: "channel",
           position: { x: X_CH, y: cursor + i * 96 },
@@ -415,22 +359,22 @@ export default function ConfigCanvas({
             status: statuses[ch.id],
             active: activeChannelId === ch.id,
             onToggle: () => onToggleChannel(ch.id),
-            onDisconnect: () => {
-              void invoke("connect_channel", { channelId: ch.id, botId: null }).then(reload);
+            onDelete: () => {
+              void invoke("remove_channel", { channelId: ch.id }).then(reload);
             },
-            onConnect: () => setConnectTarget(ch),
-            onDelete: () => setDeleteTarget({ kind: "channel", id: ch.id, name: ch.label }),
           },
         });
-        edges.push({ id: `e-${bot.id}-${ch.id}`, source: `bot-${bot.id}`, target: `channel-${ch.id}` });
+        layoutEdges.push({ id: `e-${bot.id}-${ch.id}`, source: `bot-${bot.id}`, target: `channel-${ch.id}` });
       });
       return chs.length;
     };
 
+    const roomBotIds = new Set<string>();
     rooms.forEach((room) => {
       const bot = bots.find((b) => b.id === room.botIds[0]) ?? null;
+      if (bot) roomBotIds.add(bot.id);
       const chCount = bot ? channels.filter((c) => c.botId === bot.id).length : 0;
-      nodes.push({
+      layoutNodes.push({
         id: `room-${room.id}`,
         type: "room",
         position: { x: X_ROOM, y: cursor + 10 },
@@ -438,16 +382,18 @@ export default function ConfigCanvas({
           room,
           bot,
           onChat: () => onSelectRoom(room.id),
-          onPickBot: () => setPickBotRoom(room),
-          onDelete: () => setDeleteTarget({ kind: "room", id: room.id, name: room.name }),
+          onRename: (name: string) => {
+            void invoke("rename_room", { roomId: room.id, name }).then(reload);
+          },
+          onDelete: () => {
+            void invoke("delete_room", { roomId: room.id }).then(reload);
+          },
         },
       });
       if (bot && !placedBots.has(bot.id)) {
         placedBots.add(bot.id);
         placeBotWithChannels(bot);
-        edges.push({ id: `e-${room.id}-${bot.id}`, source: `room-${room.id}`, target: `bot-${bot.id}` });
-      } else if (!bot) {
-        // no bot yet
+        layoutEdges.push({ id: `e-${room.id}-${bot.id}`, source: `room-${room.id}`, target: `bot-${bot.id}` });
       }
       cursor += Math.max(96, chCount * 96 + 24);
     });
@@ -462,7 +408,7 @@ export default function ConfigCanvas({
 
     const detached = channels.filter((c) => !c.botId || !bots.some((b) => b.id === c.botId));
     detached.forEach((ch, i) => {
-      nodes.push({
+      layoutNodes.push({
         id: `channel-${ch.id}`,
         type: "channel",
         position: { x: X_CH, y: cursor + i * 96 },
@@ -471,176 +417,123 @@ export default function ConfigCanvas({
           status: statuses[ch.id],
           active: activeChannelId === ch.id,
           onToggle: () => onToggleChannel(ch.id),
-          onDisconnect: () => {},
-          onConnect: () => setConnectTarget(ch),
-          onDelete: () => setDeleteTarget({ kind: "channel", id: ch.id, name: ch.label }),
+          onDelete: () => {
+            void invoke("remove_channel", { channelId: ch.id }).then(reload);
+          },
         },
       });
     });
 
-    return { nodes, edges };
+    return { layoutNodes, layoutEdges };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rooms, bots, channels, statuses, activeChannelId]);
+  }, [rooms, bots, channels, types, statuses, activeChannelId]);
+
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
+  const flowRef = useRef<ReactFlowInstance | null>(null);
+  const nodeIdsKey = useMemo(() => layoutNodes.map((n) => n.id).join("|"), [layoutNodes]);
+
+  useEffect(() => {
+    if (nodeIdsKey) flowRef.current?.fitView({ padding: 0.25, duration: 200 });
+  }, [nodeIdsKey]);
+
+  useEffect(() => {
+    setNodes((prev) => {
+      const prevById = new Map(prev.map((n) => [n.id, n]));
+      return layoutNodes.map((n) => {
+        const old = prevById.get(n.id);
+        return old ? { ...n, position: old.position } : n;
+      });
+    });
+  }, [layoutNodes, setNodes]);
+
+  useEffect(() => {
+    setEdges((prev) => {
+      const selById = new Map(prev.map((e) => [e.id, e.selected]));
+      return layoutEdges.map((e) => ({ ...e, selected: selById.get(e.id) ?? false }));
+    });
+  }, [layoutEdges, setEdges]);
+
+  const handleConnect = useCallback(
+    async (conn: Connection) => {
+      if (!conn.source || !conn.target) return;
+      try {
+        if (conn.source.startsWith("room-") && conn.target.startsWith("bot-")) {
+          await invoke("set_room_bot", { roomId: conn.source.slice(5), botId: conn.target.slice(4) });
+          await reload();
+        } else if (conn.source.startsWith("bot-") && conn.target.startsWith("channel-")) {
+          await invoke("connect_channel", { channelId: conn.target.slice(8), botId: conn.source.slice(4) });
+          await reload();
+        }
+      } catch (e) {
+        setErr(String(e));
+      }
+    },
+    [reload],
+  );
+
+  const handleEdgesDelete = useCallback(
+    async (deleted: Edge[]) => {
+      try {
+        for (const e of deleted) {
+          if (e.source.startsWith("room-") && e.target.startsWith("bot-")) {
+            await invoke("set_room_bot", { roomId: e.source.slice(5), botId: null });
+          } else if (e.source.startsWith("bot-") && e.target.startsWith("channel-")) {
+            await invoke("connect_channel", { channelId: e.target.slice(8), botId: null });
+          }
+        }
+        await reload();
+      } catch (err) {
+        setErr(String(err));
+      }
+    },
+    [reload],
+  );
 
   return (
     <div className="config-view">
       <div className="config-toolbar">
         <strong>配置</strong>
-        <button className="primary" onClick={() => setNewRoomOpen(true)}>
+        <button className="primary" onClick={() => void createRoom()}>
           ＋ 新建聊天室
         </button>
-        <button className="ghost" onClick={() => setBotForm({})}>
+        <button className="ghost" onClick={() => void createBot()}>
           ＋ 新建 BOT
         </button>
         {err ? <span className="top-error">{err}</span> : null}
       </div>
       <div className="config-canvas">
-        <ReactFlow nodes={nodes} edges={edges} nodeTypes={nodeTypes} fitView proOptions={{ hideAttribution: true }} nodesDraggable={false} nodesConnectable={false} elementsSelectable={false}>
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onBeforeDelete={async ({ edges: delEdges }) => ({ nodes: [], edges: delEdges })}
+          onConnect={(conn) => void handleConnect(conn)}
+          onEdgesDelete={(deleted) => void handleEdgesDelete(deleted)}
+          deleteKeyCode={["Backspace", "Delete"]}
+          onInit={(inst) => {
+            flowRef.current = inst;
+          }}
+          fitView
+          minZoom={0.3}
+          maxZoom={2}
+          proOptions={{ hideAttribution: true }}
+        >
           <Background gap={24} />
         </ReactFlow>
       </div>
 
-      {newRoomOpen ? (
-        <NewRoomModal
-          bots={bots}
-          onClose={() => setNewRoomOpen(false)}
-          onCreated={(room) => {
-            setNewRoomOpen(false);
-            void reload().then(() => onSelectRoom(room.id));
-          }}
-        />
-      ) : null}
-
-      {pickBotRoom ? (
-        <div className="modal-mask" onClick={() => setPickBotRoom(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <strong>为「{pickBotRoom.name}」选择 BOT</strong>
-            </div>
-            <div className="pick-list">
-              {bots.map((b) => (
-                <button
-                  key={b.id}
-                  className="pick-item"
-                  onClick={() => {
-                    void invoke("update_room", { roomId: pickBotRoom.id, name: null, botId: b.id }).then(() => {
-                      setPickBotRoom(null);
-                      return reload();
-                    });
-                  }}
-                >
-                  {b.name}
-                </button>
-              ))}
-            </div>
-            <button
-              className="new-channel-btn"
-              onClick={() => {
-                setPendingRoomForNewBot(pickBotRoom);
-                setPickBotRoom(null);
-                setBotForm({});
-              }}
-            >
-              ＋ 新建 BOT
-            </button>
-            <div className="modal-actions">
-              <button onClick={() => setPickBotRoom(null)}>取消</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
       {botForm ? (
         <BotFormModal
-          bot={botForm.bot}
+          bot={botForm}
           onClose={() => setBotForm(null)}
-          onSaved={(saved) => {
+          onSaved={() => {
             setBotForm(null);
-            void (async () => {
-              if (saved && pendingRoomForNewBot) {
-                try {
-                  await invoke("update_room", { roomId: pendingRoomForNewBot.id, name: null, botId: saved.id });
-                } catch (e) {
-                  setErr(String(e));
-                }
-              }
-              setPendingRoomForNewBot(null);
-              await reload();
-            })();
+            void reload();
           }}
         />
-      ) : null}
-
-      {addChannelBot ? (
-        <div className="modal-mask" onClick={() => setAddChannelBot(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <strong>为「{addChannelBot.name}」添加渠道</strong>
-            </div>
-            <div className="pick-list">
-              {types.map((t) => (
-                <button key={t.id} className="pick-item" onClick={() => void createChannel(addChannelBot, t.id)}>
-                  <span className="dot" style={{ background: t.color }} /> {t.label}
-                </button>
-              ))}
-            </div>
-            <div className="modal-actions">
-              <button onClick={() => setAddChannelBot(null)}>取消</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {connectTarget ? (
-        <div className="modal-mask" onClick={() => setConnectTarget(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <strong>把「{connectTarget.label}」连接到 BOT</strong>
-            </div>
-            <div className="pick-list">
-              {bots.map((b) => (
-                <button
-                  key={b.id}
-                  className="pick-item"
-                  onClick={() => {
-                    void invoke("connect_channel", { channelId: connectTarget.id, botId: b.id }).then(() => {
-                      setConnectTarget(null);
-                      return reload();
-                    });
-                  }}
-                >
-                  {b.name}
-                </button>
-              ))}
-            </div>
-            <div className="modal-actions">
-              <button onClick={() => setConnectTarget(null)}>取消</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
-      {deleteTarget ? (
-        <div className="modal-mask" onClick={() => setDeleteTarget(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-head">
-              <strong>删除「{deleteTarget.name}」？</strong>
-            </div>
-            <div className="muted">
-              {deleteTarget.kind === "channel"
-                ? "会关闭窗口并清除这个渠道的登录状态，无法恢复。"
-                : deleteTarget.kind === "bot"
-                  ? "它的渠道会被断开（保留登录状态），聊天室会失去这个 BOT。"
-                  : "聊天室会被删除。"}
-            </div>
-            <div className="modal-actions">
-              <button onClick={() => setDeleteTarget(null)}>取消</button>
-              <button className="primary danger" onClick={() => void confirmDelete()}>
-                删除
-              </button>
-            </div>
-          </div>
-        </div>
       ) : null}
     </div>
   );

@@ -303,15 +303,28 @@ fn get_state(state: tauri::State<AppState>) -> AppStateDto {
 }
 
 #[tauri::command]
-fn create_room(state: tauri::State<AppState>, name: String, bot_id: String) -> Result<Room, String> {
+fn create_room(state: tauri::State<AppState>, name: String, bot_id: Option<String>) -> Result<Room, String> {
     let mut data = state.data.lock().unwrap();
-    if !data.bots.iter().any(|b| b.id == bot_id) {
-        return Err(format!("未知 BOT: {bot_id}"));
+    if let Some(bid) = &bot_id {
+        if !data.bots.iter().any(|b| b.id == *bid) {
+            return Err(format!("未知 BOT: {bid}"));
+        }
     }
+    let name = if name.trim().is_empty() {
+        let mut n = 1;
+        let mut cand = "聊天室".to_string();
+        while data.rooms.iter().any(|r| r.name == cand) {
+            n += 1;
+            cand = format!("聊天室 {n}");
+        }
+        cand
+    } else {
+        name.trim().to_string()
+    };
     let room = Room {
         id: new_id("room"),
-        name: if name.trim().is_empty() { "新聊天室".into() } else { name.trim().to_string() },
-        bot_ids: vec![bot_id],
+        name,
+        bot_ids: bot_id.into_iter().collect(),
     };
     data.rooms.push(room.clone());
     drop(data);
@@ -320,12 +333,23 @@ fn create_room(state: tauri::State<AppState>, name: String, bot_id: String) -> R
 }
 
 #[tauri::command]
-fn update_room(
-    state: tauri::State<AppState>,
-    room_id: String,
-    name: Option<String>,
-    bot_id: Option<String>,
-) -> Result<(), String> {
+fn rename_room(state: tauri::State<AppState>, room_id: String, name: String) -> Result<(), String> {
+    let mut data = state.data.lock().unwrap();
+    let room = data
+        .rooms
+        .iter_mut()
+        .find(|r| r.id == room_id)
+        .ok_or_else(|| format!("未知聊天室: {room_id}"))?;
+    if !name.trim().is_empty() {
+        room.name = name.trim().to_string();
+    }
+    drop(data);
+    save_data(&state);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_room_bot(state: tauri::State<AppState>, room_id: String, bot_id: Option<String>) -> Result<(), String> {
     let mut data = state.data.lock().unwrap();
     if let Some(bid) = &bot_id {
         if !data.bots.iter().any(|b| b.id == *bid) {
@@ -337,14 +361,7 @@ fn update_room(
         .iter_mut()
         .find(|r| r.id == room_id)
         .ok_or_else(|| format!("未知聊天室: {room_id}"))?;
-    if let Some(n) = name {
-        if !n.trim().is_empty() {
-            room.name = n.trim().to_string();
-        }
-    }
-    if let Some(bid) = bot_id {
-        room.bot_ids = vec![bid];
-    }
+    room.bot_ids = bot_id.into_iter().collect();
     drop(data);
     save_data(&state);
     Ok(())
@@ -366,16 +383,29 @@ fn delete_room(state: tauri::State<AppState>, room_id: String) -> Result<(), Str
 
 #[tauri::command]
 fn create_bot(state: tauri::State<AppState>, input: BotInput) -> Bot {
+    let mut data = state.data.lock().unwrap();
+    let name = if input.name.trim().is_empty() {
+        let mut n = 1;
+        let mut cand = "BOT".to_string();
+        while data.bots.iter().any(|b| b.name == cand) {
+            n += 1;
+            cand = format!("BOT {n}");
+        }
+        cand
+    } else {
+        input.name.trim().to_string()
+    };
     let bot = Bot {
         id: new_id("bot"),
-        name: if input.name.trim().is_empty() { "BOT".into() } else { input.name.trim().to_string() },
+        name,
         provider: input.provider,
         base_url: input.base_url,
         model_id: input.model_id,
         api_key: input.api_key,
         system_prompt: input.system_prompt,
     };
-    state.data.lock().unwrap().bots.push(bot.clone());
+    data.bots.push(bot.clone());
+    drop(data);
     save_data(&state);
     bot
 }
@@ -705,7 +735,8 @@ pub fn run() {
             list_channel_types,
             get_state,
             create_room,
-            update_room,
+            rename_room,
+            set_room_bot,
             delete_room,
             create_bot,
             update_bot,

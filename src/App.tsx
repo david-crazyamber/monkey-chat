@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Agent } from "@mariozechner/pi-agent-core";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@mariozechner/pi-ai";
 import { createAgent } from "./agent";
-import ConfigCanvas, { NewRoomModal } from "./ConfigCanvas";
+import ConfigCanvas from "./ConfigCanvas";
 import type { AppDataDto, Bot, ChannelInfo, ChannelStatus, ChannelTypeInfo, Room, RoundDetails, RoundReply } from "./types";
 
 type AnyMessage = UserMessage | AssistantMessage | ToolResultMessage;
@@ -140,7 +140,6 @@ export default function App() {
   const [highlight, setHighlight] = useState<string | null>(null);
   const [citation, setCitation] = useState<RoundReply | null>(null);
   const [input, setInput] = useState("");
-  const [showNewRoom, setShowNewRoom] = useState(false);
 
   const agentsRef = useRef(new Map<string, Agent>());
 
@@ -357,9 +356,9 @@ export default function App() {
           ) : appData.rooms.length === 0 ? (
             <div className="empty-hint onboarding">
               <h2>还没有聊天室</h2>
-              <p>先新建一个聊天室，里面选一个 BOT 进来。没有 BOT 的话会引导你新建。</p>
-              <button className="primary" onClick={() => setShowNewRoom(true)}>
-                建立你的配置
+              <p>在配置画布上新建聊天室和 BOT，再把它们连上线。</p>
+              <button className="primary" onClick={() => switchView("config")}>
+                进入配置
               </button>
             </div>
           ) : currentRoom ? (
@@ -493,19 +492,6 @@ export default function App() {
         <div className="panel-hint">点渠道可放大窗口，在里面登录或直接对话</div>
       </aside>
 
-      {showNewRoom ? (
-        <NewRoomModal
-          bots={appData.bots}
-          onClose={() => setShowNewRoom(false)}
-          onCreated={(room) => {
-            setShowNewRoom(false);
-            void reload().then(() => {
-              setCurrentRoomId(room.id);
-              switchView("chat");
-            });
-          }}
-        />
-      ) : null}
 
       {citation ? (
         <div className="modal-mask" onClick={() => setCitation(null)}>
