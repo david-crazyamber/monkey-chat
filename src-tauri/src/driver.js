@@ -73,19 +73,60 @@ const setInput = (el, text) => {
     const input = await waitFor(() => findFirst(cfg.input), cfg.inputTimeoutMs || 20000, 300);
     if (!input) throw new Error("找不到输入框（可能未登录或页面改版）");
 
-    const before = findAll(cfg.assistant).length;
+    const beforeNodes = findAll(cfg.assistant).length;
+    const beforeBody = document.body.innerText || "";
 
     setInput(input, prompt);
     await sleep(400);
 
-    const btn = findFirst(cfg.send);
-    const clickable = btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true";
-    if (clickable) {
-      btn.click();
-    } else {
+    const hasNewNode = () => findAll(cfg.assistant).length > beforeNodes;
+    const bodyDelta = () => {
+      const now = document.body.innerText || "";
+      if (now.length > beforeBody.length && now.startsWith(beforeBody)) return now.slice(beforeBody.length);
+      let i = 0;
+      const n = Math.min(now.length, beforeBody.length);
+      while (i < n && now[i] === beforeBody[i]) i++;
+      return now.slice(i);
+    };
+    const promptTrim = prompt.trim();
+    const deltaAnswer = () => {
+      let d = bodyDelta().trim();
+      if (d.startsWith(promptTrim)) d = d.slice(promptTrim.length).trim();
+      return d;
+    };
+    const activity = () => hasNewNode() || deltaAnswer().length > 0;
+
+    const sendButton = () => {
+      const btn = findFirst(cfg.send);
+      const clickable = btn && !btn.disabled && btn.getAttribute("aria-disabled") !== "true";
+      return { btn, clickable };
+    };
+    const clickSend = () => {
+      const { btn, clickable } = sendButton();
+      if (clickable) {
+        btn.click();
+        return true;
+      }
+      return false;
+    };
+    const pressEnter = () => {
       const opts = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
       input.dispatchEvent(new KeyboardEvent("keydown", opts));
+      input.dispatchEvent(new KeyboardEvent("keypress", opts));
       input.dispatchEvent(new KeyboardEvent("keyup", opts));
+    };
+
+    const clicked = clickSend();
+    if (!clicked) pressEnter();
+    let sent = !!(await waitFor(activity, 5000, 300));
+    if (!sent) {
+      if (clicked) {
+        pressEnter();
+      } else {
+        await sleep(200);
+        clickSend();
+      }
+      sent = !!(await waitFor(activity, 6000, 300));
     }
 
     const deadline = Date.now() + (cfg.replyTimeoutMs || 180000);
@@ -93,9 +134,12 @@ const setInput = (el, text) => {
     let stableSince = 0;
     while (Date.now() < deadline) {
       await sleep(500);
-      const nodes = findAll(cfg.assistant);
-      if (nodes.length <= before) continue;
-      const text = (nodes[nodes.length - 1].innerText || "").trim();
+      let text = "";
+      if (hasNewNode()) {
+        const nodes = findAll(cfg.assistant);
+        text = (nodes[nodes.length - 1].innerText || "").trim();
+      }
+      if (!text) text = deltaAnswer();
       if (!text) continue;
       if (text === lastText) {
         if (!stableSince) stableSince = Date.now();
@@ -112,7 +156,13 @@ const setInput = (el, text) => {
       reply(true, lastText, null);
       return;
     }
-    throw new Error("等待回答超时（可能被限流、需要验证或站点改版）");
+    const { btn, clickable } = sendButton();
+    if (!sent) {
+      throw new Error(
+        `消息没有发出去（输入框找到=${!!input}，发送按钮找到=${!!btn}，可点击=${clickable}，可能未登录或页面改版）`,
+      );
+    }
+    throw new Error("等待回答超时（站点没有给出回答，可能被限流、需要验证或未登录）");
   } catch (e) {
     reply(false, null, String((e && e.message) || e));
   }
