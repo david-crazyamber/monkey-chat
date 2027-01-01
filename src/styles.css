@@ -715,3 +715,70 @@ button.danger-text {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.room-bot-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  margin-top: 2px;
+  min-height: 18px;
+}
+
+.room-bot-name {
+  font-size: 11px;
+  color: #374151;
+  max-width: 60%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.room-bot-icons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.channel-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.badge-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid #fff;
+}
+
+.state-dot-ready {
+  background: #22c55e;
+}
+
+.state-dot-busy {
+  background: #f59e0b;
+}
+
+.state-dot-notready {
+  background: #ef4444;
+}
+
+.state-dot-unknown {
+  background: #9ca3af;
+}

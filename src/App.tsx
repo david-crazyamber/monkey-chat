@@ -79,6 +79,28 @@ function formatActivityTime(ts: number): string {
   return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function channelAbbr(type: string): string {
+  switch (type) {
+    case "yuanbao":
+      return "元";
+    case "doubao":
+      return "豆";
+    case "deepseek":
+      return "D";
+    case "qwen":
+      return "千";
+    default:
+      return type.slice(0, 1).toUpperCase();
+  }
+}
+
+function channelStateText(st?: ChannelStatus): string {
+  if (st?.busy) return "工作中";
+  if (st?.ready === true) return "就绪";
+  if (st?.ready === false) return "未就绪";
+  return "检测中";
+}
+
 function botReadyFor(b: Bot): boolean {
   return !!(b.apiKey && b.modelId && b.baseUrl);
 }
@@ -275,10 +297,6 @@ export default function App() {
   const currentBot: Bot | null = currentRoom
     ? (appData.bots.find((b) => b.id === currentRoom.botIds[0]) ?? null)
     : null;
-  const currentBotChannels = useMemo(
-    () => (currentBot ? appData.channels.filter((c) => c.botId === currentBot.id) : []),
-    [appData.channels, currentBot],
-  );
   const roomSessionList = useMemo(
     () => (currentRoom ? appData.sessions.filter((s) => s.room_id === currentRoom.id) : []),
     [appData.sessions, currentRoom],
@@ -559,55 +577,70 @@ export default function App() {
         <div className="room-list">
           {appData.rooms.map((r) => {
             const active = r.id === currentRoomId;
+            const botsInRoom = r.botIds
+              .map((bid) => appData.bots.find((b) => b.id === bid))
+              .filter((b): b is Bot => !!b);
             return (
-              <button
+              <div
                 key={r.id}
+                role="button"
+                tabIndex={0}
                 className={"room-entry" + (active ? " active" : "")}
                 onClick={() => openRoom(r.id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") openRoom(r.id);
+                }}
               >
-                <span className="room-entry-name">{r.name}</span>
-                <span className="room-entry-time">最后活动：{formatActivityTime(r.lastActiveAt)}</span>
-              </button>
+                <div className="room-entry-name">{r.name}</div>
+                <div className="room-entry-time">最后活动：{formatActivityTime(r.lastActiveAt)}</div>
+                {botsInRoom.map((bot) => {
+                  const chs = appData.channels.filter((c) => c.botId === bot.id);
+                  return (
+                    <div key={bot.id} className="room-bot-line">
+                      <span className="room-bot-name" title={bot.name}>
+                        {bot.name}
+                      </span>
+                      <span className="room-bot-icons">
+                        {chs.map((ch) => (
+                          <span
+                            key={ch.id}
+                            role="button"
+                            tabIndex={-1}
+                            className="channel-badge"
+                            style={{ background: ch.color }}
+                            title={`${ch.label} · ${channelStateText(statuses[ch.id])}（点击打开窗口）`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActive(ch.id);
+                            }}
+                          >
+                            {channelAbbr(ch.type)}
+                            <span
+                              className={
+                                "badge-dot state-dot-" +
+                                (statuses[ch.id]?.busy
+                                  ? "busy"
+                                  : statuses[ch.id]?.ready === true
+                                    ? "ready"
+                                    : statuses[ch.id]?.ready === false
+                                      ? "notready"
+                                      : "unknown")
+                              }
+                            />
+                          </span>
+                        ))}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
             );
           })}
         </div>
         <button className="new-channel-btn" onClick={() => void createRoom("")}>
           ＋ 新建聊天室
         </button>
-
-        <div className="section-label">渠道</div>
-        {currentBot ? <div className="panel-sub">BOT：{currentBot.name}</div> : null}
-        {currentBotChannels.map((ch) => {
-          const st = statuses[ch.id];
-          const busy = !!st?.busy;
-          const ready = st ? st.ready : null;
-          const active = !!st?.active || activeChannel === ch.id;
-          const stateKey = busy ? "busy" : ready === true ? "in" : ready === false ? "out" : "loading";
-          const stateText = busy ? "工作中" : ready === true ? "就绪" : ready === false ? "未就绪" : "检测中";
-          return (
-            <div
-              key={ch.id}
-              className={"channel-item" + (active ? " active" : "") + (highlight === ch.id ? " highlight" : "")}
-            >
-              <button
-                className="channel-btn"
-                title={active ? "窗口已打开（点此聚焦）" : "打开渠道窗口"}
-                onClick={() => setActive(ch.id)}
-              >
-                <span className="dot" style={{ background: ch.color }} />
-                <span className="channel-name">{ch.label}</span>
-                <span className={"channel-state state-" + stateKey}>{stateText}</span>
-              </button>
-            </div>
-          );
-        })}
-        {currentRoom && currentBot && currentBotChannels.length === 0 ? (
-          <div className="panel-empty">这个 BOT 还没有渠道</div>
-        ) : null}
-        {currentRoom && !currentBot ? (
-          <div className="panel-empty">这个聊天室还没绑 BOT</div>
-        ) : null}
-        <div className="panel-hint">点聊天室进聊天；点渠道放大窗口去登录或查看</div>
+        <div className="panel-hint">点聊天室进聊天；点图标打开对应渠道窗口</div>
       </aside>
 
       {citation ? (
