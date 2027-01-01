@@ -580,10 +580,10 @@ export default function App() {
         {currentBotChannels.map((ch) => {
           const st = statuses[ch.id];
           const busy = !!st?.busy;
-          const loggedIn = st ? st.loggedIn : null;
-          const active = activeChannel === ch.id;
-          const stateKey = busy ? "busy" : loggedIn === true ? "in" : loggedIn === false ? "out" : "loading";
-          const stateText = busy ? "工作中" : loggedIn === true ? "已登录" : loggedIn === false ? "未登录" : "加载中";
+          const ready = st ? st.ready : null;
+          const active = !!st?.active || activeChannel === ch.id;
+          const stateKey = busy ? "busy" : ready === true ? "in" : ready === false ? "out" : "loading";
+          const stateText = busy ? "工作中" : ready === true ? "就绪" : ready === false ? "未就绪" : "检测中";
           return (
             <div
               key={ch.id}

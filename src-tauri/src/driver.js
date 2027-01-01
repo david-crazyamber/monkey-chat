@@ -1,18 +1,6 @@
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const rand = (a, b) => a + Math.random() * (b - a);
 
-const reply = (ok, text, error) => {
-  try {
-    window.__TAURI_INTERNALS__.invoke("channel_result", {
-      requestId: reqId,
-      ok: ok,
-      text: text || null,
-      error: error || null,
-      url: location.href,
-    });
-  } catch (_e) {}
-};
-
 const findFirst = (selectors) => {
   for (const sel of selectors || []) {
     try {
@@ -91,7 +79,7 @@ const typeInto = async (el, text) => {
   if (isText) el.dispatchEvent(new Event("change", { bubbles: true }));
 };
 
-(async () => {
+return (async () => {
   try {
     const input = await waitFor(() => findFirst(cfg.input), cfg.inputTimeoutMs || 20000, 300);
     if (!input) throw new Error("找不到输入框（可能未登录或页面改版）");
@@ -167,8 +155,7 @@ const typeInto = async (el, text) => {
       if (text === lastText) {
         if (!stableSince) stableSince = Date.now();
         if (Date.now() - stableSince >= (cfg.stableMs || 2500)) {
-          reply(true, text, null);
-          return;
+          return { ok: true, text: text, url: location.href };
         }
       } else {
         lastText = text;
@@ -176,8 +163,7 @@ const typeInto = async (el, text) => {
       }
     }
     if (lastText) {
-      reply(true, lastText, null);
-      return;
+      return { ok: true, text: lastText, url: location.href };
     }
     const { btn, clickable } = sendButton();
     if (!sent) {
@@ -187,6 +173,6 @@ const typeInto = async (el, text) => {
     }
     throw new Error("等待回答超时（站点没有给出回答，可能被限流、需要验证或未登录）");
   } catch (e) {
-    reply(false, null, String((e && e.message) || e));
+    return { ok: false, error: String((e && e.message) || e), url: location.href };
   }
 })();

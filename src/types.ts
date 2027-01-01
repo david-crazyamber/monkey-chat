@@ -78,7 +78,7 @@ export interface RoundDetails {
 
 export interface ChannelStatus {
   id: string;
-  loggedIn: boolean | null;
+  ready: boolean | null;
   busy: boolean;
   active: boolean;
 }

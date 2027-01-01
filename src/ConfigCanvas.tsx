@@ -192,9 +192,9 @@ interface ChannelNodeData {
 
 function statusInfo(status?: ChannelStatus): { key: string; text: string } {
   if (status?.busy) return { key: "busy", text: "工作中" };
-  if (status?.loggedIn === true) return { key: "in", text: "已登录" };
-  if (status?.loggedIn === false) return { key: "out", text: "未登录" };
-  return { key: "loading", text: "加载中" };
+  if (status?.ready === true) return { key: "in", text: "就绪" };
+  if (status?.ready === false) return { key: "out", text: "未就绪" };
+  return { key: "loading", text: "检测中" };
 }
 
 function RoomNode({ data }: NodeProps) {

@@ -177,7 +177,7 @@ struct ChannelTypeInfo {
 #[serde(rename_all = "camelCase")]
 struct ChannelStatusDto {
     id: String,
-    logged_in: Option<bool>,
+    ready: Option<bool>,
     busy: bool,
     active: bool,
 }
@@ -190,20 +190,19 @@ struct ChannelReply {
     url: Option<String>,
 }
 
-struct ChannelReplyMsg {
+#[derive(Deserialize)]
+struct DriverReply {
     ok: bool,
     text: Option<String>,
     error: Option<String>,
-    url: Option<String>,
 }
 
 struct AppState {
     types: Vec<ChannelType>,
     store: Mutex<Store>,
     webviews: Mutex<HashMap<String, tauri::WebviewWindow>>,
-    pending: Mutex<HashMap<String, oneshot::Sender<ChannelReplyMsg>>>,
     counter: AtomicU64,
-    logged_in: Mutex<HashMap<String, Option<bool>>>,
+    ready: Mutex<HashMap<String, Option<bool>>>,
     busy: Mutex<HashMap<String, bool>>,
     active: Mutex<Option<String>>,
 }
@@ -230,12 +229,11 @@ fn load_types(dir: &PathBuf) -> Vec<ChannelType> {
     serde_json::from_str(include_str!("../channels.json")).unwrap_or_default()
 }
 
-fn build_script(cfg: &AdapterConfig, prompt: &str, req_id: &str) -> String {
+fn build_script(cfg: &AdapterConfig, prompt: &str) -> String {
     let cfg_json = serde_json::to_string(cfg).unwrap_or_else(|_| "{}".into());
     let prompt_json = serde_json::to_string(prompt).unwrap_or_else(|_| "\"\"".into());
-    let req_json = serde_json::to_string(req_id).unwrap_or_else(|_| "\"\"".into());
     format!(
-        "(function() {{\nconst cfg = {cfg_json};\nconst prompt = {prompt_json};\nconst reqId = {req_json};\n{body}\n}})();",
+        "(async function() {{ const cfg = {cfg_json}; const prompt = {prompt_json};\n{body}\n}})()",
         body = include_str!("driver.js")
     )
 }
@@ -246,20 +244,19 @@ fn reset_script(cfg: &AdapterConfig) -> String {
         "newChatUrl": cfg.new_chat_url,
     });
     format!(
-        "(function() {{ const cfg = {cfg_json}; {body}\n }})();",
+        "(function() {{ const cfg = {cfg}; {body}\n }})();",
+        cfg = cfg_json,
         body = include_str!("reset.js")
     )
 }
 
-fn probe_script(inst: &ChannelInstance, ty: &ChannelType) -> String {
+fn init_script(ty: &ChannelType) -> String {
     let cfg = serde_json::json!({
-        "channelId": inst.id,
-        "loggedIn": ty.adapter.logged_in,
         "stripTauriGlobal": ty.strip_tauri_global,
     });
     format!(
         "(function() {{ const cfg = {cfg}; {body}\n }})();",
-        body = include_str!("probe.js")
+        body = include_str!("init.js")
     )
 }
 
@@ -280,7 +277,7 @@ fn create_channel_window(
         .position(120.0, 120.0)
         .visible(false)
         .profile_identifier(*profile.as_bytes())
-        .initialization_script(probe_script(inst, ty))
+        .initialization_script(init_script(ty))
         .background_throttling(BackgroundThrottlingPolicy::Disabled);
     let wwin = builder.build().map_err(|e| e.to_string())?;
     let handle_for_close = wwin.clone();
@@ -604,7 +601,7 @@ async fn remove_channel(
     if let Some(wv) = state.webviews.lock().unwrap().remove(&channel_id) {
         let _ = wv.close();
     }
-    state.logged_in.lock().unwrap().remove(&channel_id);
+    state.ready.lock().unwrap().remove(&channel_id);
     state.busy.lock().unwrap().remove(&channel_id);
     {
         let mut active = state.active.lock().unwrap();
@@ -619,11 +616,6 @@ async fn remove_channel(
 }
 
 #[tauri::command]
-fn channel_status_update(state: tauri::State<AppState>, channel_id: String, logged_in: bool) {
-    state.logged_in.lock().unwrap().insert(channel_id, Some(logged_in));
-}
-
-#[tauri::command]
 fn get_channel_statuses(state: tauri::State<AppState>) -> Vec<ChannelStatusDto> {
     let ids: Vec<String> = state
         .store
@@ -631,7 +623,7 @@ fn get_channel_statuses(state: tauri::State<AppState>) -> Vec<ChannelStatusDto> 
         .unwrap()
         .list_channel_ids()
         .unwrap_or_default();
-    let logged = state.logged_in.lock().unwrap().clone();
+    let ready = state.ready.lock().unwrap().clone();
     let busy = state.busy.lock().unwrap().clone();
     let map = state.webviews.lock().unwrap();
     ids.iter()
@@ -639,7 +631,7 @@ fn get_channel_statuses(state: tauri::State<AppState>) -> Vec<ChannelStatusDto> 
             let visible = map.get(id).and_then(|w| w.is_visible().ok()).unwrap_or(false);
             ChannelStatusDto {
                 id: id.clone(),
-                logged_in: logged.get(id).copied().flatten(),
+                ready: ready.get(id).copied().flatten(),
                 busy: *busy.get(id).unwrap_or(&false),
                 active: visible,
             }
@@ -789,56 +781,42 @@ async fn ask_channel_inner(
         tokio::time::sleep(Duration::from_millis(2500)).await;
     }
 
-    let req_id = format!("req-{}", state.counter.fetch_add(1, Ordering::SeqCst));
-    let (tx, rx) = oneshot::channel();
-    state.pending.lock().unwrap().insert(req_id.clone(), tx);
-    if let Err(e) = webview.eval(build_script(&ty.adapter, prompt, &req_id)) {
-        state.pending.lock().unwrap().remove(&req_id);
+    let req_id = state.counter.fetch_add(1, Ordering::SeqCst);
+    let (tx, rx) = oneshot::channel::<String>();
+    let tx_cell = std::sync::Arc::new(Mutex::new(Some(tx)));
+    let tx_cb = tx_cell.clone();
+    if let Err(e) = webview.eval_with_callback(build_script(&ty.adapter, prompt), move |res| {
+        if let Some(tx) = tx_cb.lock().unwrap().take() {
+            let _ = tx.send(res);
+        }
+    }) {
         return Err(format!("注入脚本失败: {e}"));
     }
+    let _ = req_id;
 
     let total = Duration::from_millis(ty.adapter.input_timeout_ms + ty.adapter.reply_timeout_ms + 15000);
-    match tokio::time::timeout(total, rx).await {
-        Ok(Ok(msg)) => {
-            if msg.ok {
-                if let Some(sid) = session_id {
-                    let store = state.store.lock().unwrap();
-                    let _ = store.update_channel_last_session(channel_id, sid);
-                }
-                Ok(ChannelReply {
-                    channel_id: channel_id.to_string(),
-                    text: msg.text.unwrap_or_default(),
-                    url: msg.url,
-                })
-            } else {
-                Err(msg.error.unwrap_or_else(|| "未知错误".into()))
-            }
-        }
-        Ok(Err(_)) => Err("结果通道被关闭".into()),
-        Err(_) => {
-            state.pending.lock().unwrap().remove(&req_id);
-            Err("等待回答超时".into())
-        }
+    let raw = match tokio::time::timeout(total, rx).await {
+        Ok(Ok(raw)) => raw,
+        Ok(Err(_)) => return Err("结果通道被关闭".into()),
+        Err(_) => return Err("等待回答超时".into()),
+    };
+    let parsed: DriverReply = if raw.trim().is_empty() {
+        return Err("脚本未返回结果".into());
+    } else {
+        serde_json::from_str(&raw).map_err(|e| format!("解析结果失败: {e}（原始：{}）", &raw[..raw.len().min(200)]))?
+    };
+    if !parsed.ok {
+        return Err(parsed.error.unwrap_or_else(|| "未知错误".into()));
     }
-}
-
-#[tauri::command]
-fn channel_result(
-    state: tauri::State<AppState>,
-    request_id: String,
-    ok: bool,
-    text: Option<String>,
-    error: Option<String>,
-    url: Option<String>,
-) {
-    if let Some(tx) = state.pending.lock().unwrap().remove(&request_id) {
-        let _ = tx.send(ChannelReplyMsg {
-            ok,
-            text,
-            error,
-            url,
-        });
+    if let Some(sid) = session_id {
+        let store = state.store.lock().unwrap();
+        let _ = store.update_channel_last_session(channel_id, sid);
     }
+    Ok(ChannelReply {
+        channel_id: channel_id.to_string(),
+        text: parsed.text.unwrap_or_default(),
+        url: None,
+    })
 }
 
 pub fn run() {
@@ -861,8 +839,6 @@ pub fn run() {
             connect_channel,
             remove_channel,
             ask_channel,
-            channel_result,
-            channel_status_update,
             get_channel_statuses,
             set_active_channel,
             create_session,
@@ -902,11 +878,71 @@ pub fn run() {
                 types,
                 store: Mutex::new(store),
                 webviews: Mutex::new(webviews),
-                pending: Mutex::new(HashMap::new()),
-                counter: AtomicU64::new(1),
-                logged_in: Mutex::new(HashMap::new()),
+                    counter: AtomicU64::new(1),
+                ready: Mutex::new(HashMap::new()),
                 busy: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
+            });
+
+            let poller_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(2000)).await;
+                    let state = poller_handle.state::<AppState>();
+                    let jobs: Vec<(String, tauri::WebviewWindow, String)> = {
+                        let ids: Vec<String> = state
+                            .store
+                            .lock()
+                            .unwrap()
+                            .list_channel_ids()
+                            .unwrap_or_default();
+                        let map = state.webviews.lock().unwrap();
+                        let types = &state.types;
+                        let store = state.store.lock().unwrap();
+                        let data = match store.load_data() {
+                            Ok(d) => d,
+                            Err(_) => continue,
+                        };
+                        let mut out = Vec::new();
+                        for ch in &data.channels {
+                            if let Some(ty) = types.iter().find(|t| t.id == ch.kind) {
+                                if let Some(wv) = map.get(&ch.id) {
+                                    let sels_json = serde_json::to_string(&ty.adapter.input).unwrap_or_else(|_| "[]".into());
+                                    out.push((ch.id.clone(), wv.clone(), sels_json));
+                                }
+                            }
+                        }
+                        let _ = ids;
+                        out
+                    };
+                    for (cid, wv, sels_json) in jobs {
+                        let js = format!(
+                            "(function() {{ const sels = {}; function vis(el) {{ try {{ const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }} catch (e) {{ return true; }} }} for (const s of sels) {{ try {{ const els = document.querySelectorAll(s); for (let i = 0; i < els.length; i++) {{ if (vis(els[i])) return {{ ready: true }}; }} }} catch (e) {{}} }} return {{ ready: false }}; }})()",
+                            sels_json
+                        );
+                        let (tx, rx) = oneshot::channel::<String>();
+                        let tx_cell = std::sync::Arc::new(Mutex::new(Some(tx)));
+                        let tx_cb = tx_cell.clone();
+                        if wv
+                            .eval_with_callback(js, move |res| {
+                                if let Some(tx) = tx_cb.lock().unwrap().take() {
+                                    let _ = tx.send(res);
+                                }
+                            })
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        if let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_millis(3000), rx).await {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                                if let Some(r) = v.get("ready").and_then(|b| b.as_bool()) {
+                                    let state = poller_handle.state::<AppState>();
+                                    state.ready.lock().unwrap().insert(cid.clone(), Some(r));
+                                }
+                            }
+                        }
+                    }
+                }
             });
 
             Ok(())
