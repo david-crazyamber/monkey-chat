@@ -510,9 +510,7 @@ export default function App() {
                 {!currentBot ? (
                   <div className="empty-hint">
                     <p>这个聊天室还没有 BOT。</p>
-                    <button className="primary" onClick={() => switchView("config")}>
-                      去配置
-                    </button>
+                    <p className="muted">点上方聊天室名字旁边的「配置」，在画布上添加并连接 BOT。</p>
                   </div>
                 ) : !currentSession || (currentSession.messages.length === 0 && !currentSession.streaming) ? (
                   <div className="empty-hint">
