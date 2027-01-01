@@ -31,13 +31,14 @@ src/                     前端
   App.tsx                聊天视图（聊天室 / 会话 / 侧边栏）、状态管理
   ConfigCanvas.tsx       配置画布（React Flow 节点 + BOT 表单 + 房间模态框）
   agent.ts               Agent 配置 + ask_channels 工具（调用 Rust 的 ask_channel）
-  settings.ts            协议默认值、旧设置（用于新建 BOT 预填）
+  settings.ts            协议常量与默认值（不使用 localStorage）
 src-tauri/
   channels.json          4 种渠道类型的 URL 与适配器配置（选择器、超时、新对话地址）
   src/driver.js          通用页面自动化脚本（逐字模拟输入、发送、等回答、提取）
   src/reset.js           开新对话脚本（点新对话按钮，或跳转到新对话地址）
   src/probe.js           登录状态探测 + 处理 __TAURI__ 全局
-  src/lib.rs             Rust 壳：房间/BOT/渠道数据持久化、子 webview、ask_channel、会话对齐
+  src/lib.rs             Rust 壳：Tauri 命令、子 webview、ask_channel、会话对齐
+  src/storage.rs         SQLite 持久层（rusqlite，配置 + 会话 + 聊天历史）
   capabilities/          Tauri 权限（主窗口、频道页面的 IPC）
 ```
 
@@ -59,6 +60,5 @@ src-tauri/
 ## 已知事项
 
 - 4 个站点的默认选择器基于公开页面结构写的，未经逐个登录实测，首次使用可能要按上面的方法核对一次。
-- 聊天会话（对话记录）目前只在内存里，重启后不保留；BOT、聊天室、渠道配置会持久化。
 - 画布节点自动布局，暂不支持拖拽记忆位置。
 - LLM 请求经 Tauri HTTP 插件发出（绕过 webview 的 CORS 限制）。

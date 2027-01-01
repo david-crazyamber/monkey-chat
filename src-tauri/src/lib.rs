@@ -1,9 +1,12 @@
+mod storage;
+
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use storage::Store;
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::WebviewBuilder;
 use tauri::{LogicalPosition, LogicalSize, Manager, WebviewUrl, WindowEvent};
@@ -54,23 +57,25 @@ struct ChannelType {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Room {
-    id: String,
-    name: String,
+pub struct Room {
+    pub id: String,
+    pub name: String,
     #[serde(default)]
-    bot_ids: Vec<String>,
+    pub bot_ids: Vec<String>,
+    #[serde(default)]
+    pub active_session_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Bot {
-    id: String,
-    name: String,
-    provider: String,
-    base_url: String,
-    model_id: String,
-    api_key: String,
-    system_prompt: String,
+pub struct Bot {
+    pub id: String,
+    pub name: String,
+    pub provider: String,
+    pub base_url: String,
+    pub model_id: String,
+    pub api_key: String,
+    pub system_prompt: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -86,26 +91,56 @@ struct BotInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ChannelInstance {
-    id: String,
+pub struct ChannelInstance {
+    pub id: String,
     #[serde(rename = "type")]
-    kind: String,
-    label: String,
-    profile: String,
+    pub kind: String,
+    pub label: String,
+    pub profile: String,
     #[serde(default)]
-    bot_id: Option<String>,
+    pub bot_id: Option<String>,
     #[serde(default)]
-    last_session: Option<String>,
+    pub last_session: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct PersistedData {
-    #[serde(default)]
-    rooms: Vec<Room>,
-    #[serde(default)]
-    bots: Vec<Bot>,
-    #[serde(default)]
-    channels: Vec<ChannelInstance>,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionMeta {
+    pub id: String,
+    pub room_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PersistedData {
+    pub rooms: Vec<Room>,
+    pub bots: Vec<Bot>,
+    pub channels: Vec<ChannelInstance>,
+    pub sessions: Vec<SessionMeta>,
+}
+
+impl<'de> Deserialize<'de> for PersistedData {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize, Default)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            #[serde(default)]
+            rooms: Vec<Room>,
+            #[serde(default)]
+            bots: Vec<Bot>,
+            #[serde(default)]
+            channels: Vec<ChannelInstance>,
+        }
+        let r = Raw::deserialize(deserializer)?;
+        Ok(PersistedData {
+            rooms: r.rooms,
+            bots: r.bots,
+            channels: r.channels,
+            sessions: Vec::new(),
+        })
+    }
 }
 
 #[derive(Serialize, Clone)]
@@ -121,10 +156,12 @@ struct ChannelInfo {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AppStateDto {
     rooms: Vec<Room>,
     bots: Vec<Bot>,
     channels: Vec<ChannelInfo>,
+    sessions: Vec<SessionMeta>,
 }
 
 #[derive(Serialize)]
@@ -161,8 +198,7 @@ struct ChannelReplyMsg {
 
 struct AppState {
     types: Vec<ChannelType>,
-    config_dir: PathBuf,
-    data: Mutex<PersistedData>,
+    store: Mutex<Store>,
     webviews: Mutex<HashMap<String, tauri::Webview>>,
     pending: Mutex<HashMap<String, oneshot::Sender<ChannelReplyMsg>>>,
     counter: AtomicU64,
@@ -176,6 +212,13 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}", &u[..8])
 }
 
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 fn load_types(dir: &PathBuf) -> Vec<ChannelType> {
     let p = dir.join("channels.json");
     if let Ok(s) = std::fs::read_to_string(&p) {
@@ -184,24 +227,6 @@ fn load_types(dir: &PathBuf) -> Vec<ChannelType> {
         }
     }
     serde_json::from_str(include_str!("../channels.json")).unwrap_or_default()
-}
-
-fn data_path(dir: &PathBuf) -> PathBuf {
-    dir.join("data.json")
-}
-
-fn load_data(dir: &PathBuf) -> PersistedData {
-    std::fs::read_to_string(data_path(dir))
-        .ok()
-        .and_then(|s| serde_json::from_str::<PersistedData>(&s).ok())
-        .unwrap_or_default()
-}
-
-fn save_data(state: &AppState) {
-    let _ = std::fs::create_dir_all(&state.config_dir);
-    if let Ok(s) = serde_json::to_string_pretty(&*state.data.lock().unwrap()) {
-        let _ = std::fs::write(data_path(&state.config_dir), s);
-    }
 }
 
 fn build_script(cfg: &AdapterConfig, prompt: &str, req_id: &str) -> String {
@@ -239,6 +264,12 @@ fn probe_script(inst: &ChannelInstance, ty: &ChannelType) -> String {
 
 fn expanded_size(logical_w: f64, logical_h: f64) -> LogicalSize<f64> {
     LogicalSize::new((logical_w - SIDEBAR_WIDTH).max(400.0), logical_h)
+}
+
+fn window_logical_size(window: &tauri::Window) -> Result<LogicalSize<f64>, String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    Ok(expanded_size(size.width as f64 / scale, size.height as f64 / scale))
 }
 
 fn create_channel_webview(
@@ -288,127 +319,86 @@ fn list_channel_types(state: tauri::State<AppState>) -> Vec<ChannelTypeInfo> {
 }
 
 #[tauri::command]
-fn get_state(state: tauri::State<AppState>) -> AppStateDto {
-    let data = state.data.lock().unwrap().clone();
+fn get_state(state: tauri::State<AppState>) -> Result<AppStateDto, String> {
+    let store = state.store.lock().unwrap();
+    let data = store.load_data().map_err(|e| e.to_string())?;
     let channels = data
         .channels
         .iter()
         .filter_map(|c| channel_info(&state, c))
         .collect();
-    AppStateDto {
+    Ok(AppStateDto {
         rooms: data.rooms,
         bots: data.bots,
         channels,
-    }
+        sessions: data.sessions,
+    })
 }
 
 #[tauri::command]
 fn create_room(state: tauri::State<AppState>, name: String, bot_id: Option<String>) -> Result<Room, String> {
-    let mut data = state.data.lock().unwrap();
+    let store = state.store.lock().unwrap();
     if let Some(bid) = &bot_id {
-        if !data.bots.iter().any(|b| b.id == *bid) {
+        if !store.bot_exists(bid).map_err(|e| e.to_string())? {
             return Err(format!("未知 BOT: {bid}"));
         }
     }
     let name = if name.trim().is_empty() {
-        let mut n = 1;
-        let mut cand = "聊天室".to_string();
-        while data.rooms.iter().any(|r| r.name == cand) {
-            n += 1;
-            cand = format!("聊天室 {n}");
-        }
-        cand
+        store.unique_room_name().map_err(|e| e.to_string())?
     } else {
         name.trim().to_string()
     };
     let room = Room {
         id: new_id("room"),
         name,
-        bot_ids: bot_id.into_iter().collect(),
+        bot_ids: bot_id.clone().into_iter().collect(),
+        active_session_id: String::new(),
     };
-    data.rooms.push(room.clone());
-    drop(data);
-    save_data(&state);
+    store.insert_room(&room).map_err(|e| e.to_string())?;
+    if let Some(bid) = bot_id {
+        store.add_room_bot(&room.id, &bid).map_err(|e| e.to_string())?;
+    }
     Ok(room)
 }
 
 #[tauri::command]
 fn rename_room(state: tauri::State<AppState>, room_id: String, name: String) -> Result<(), String> {
-    let mut data = state.data.lock().unwrap();
-    let room = data
-        .rooms
-        .iter_mut()
-        .find(|r| r.id == room_id)
-        .ok_or_else(|| format!("未知聊天室: {room_id}"))?;
-    if !name.trim().is_empty() {
-        room.name = name.trim().to_string();
-    }
-    drop(data);
-    save_data(&state);
-    Ok(())
+    let store = state.store.lock().unwrap();
+    store.rename_room(&room_id, name.trim()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn add_room_bot(state: tauri::State<AppState>, room_id: String, bot_id: String) -> Result<(), String> {
-    let mut data = state.data.lock().unwrap();
-    if !data.bots.iter().any(|b| b.id == bot_id) {
+    let store = state.store.lock().unwrap();
+    if store.get_room(&room_id).map_err(|e| e.to_string())?.is_none() {
+        return Err(format!("未知聊天室: {room_id}"));
+    }
+    if !store.bot_exists(&bot_id).map_err(|e| e.to_string())? {
         return Err(format!("未知 BOT: {bot_id}"));
     }
-    let room = data
-        .rooms
-        .iter_mut()
-        .find(|r| r.id == room_id)
-        .ok_or_else(|| format!("未知聊天室: {room_id}"))?;
-    if !room.bot_ids.contains(&bot_id) {
-        room.bot_ids.push(bot_id);
-    }
-    drop(data);
-    save_data(&state);
-    Ok(())
+    store.add_room_bot(&room_id, &bot_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn remove_room_bot(state: tauri::State<AppState>, room_id: String, bot_id: Option<String>) -> Result<(), String> {
-    let mut data = state.data.lock().unwrap();
-    let room = data
-        .rooms
-        .iter_mut()
-        .find(|r| r.id == room_id)
-        .ok_or_else(|| format!("未知聊天室: {room_id}"))?;
-    match bot_id {
-        Some(bid) => room.bot_ids.retain(|b| b != &bid),
-        None => room.bot_ids.clear(),
-    }
-    drop(data);
-    save_data(&state);
-    Ok(())
+    let store = state.store.lock().unwrap();
+    store
+        .remove_room_bot(&room_id, bot_id.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn delete_room(state: tauri::State<AppState>, room_id: String) -> Result<(), String> {
-    let mut data = state.data.lock().unwrap();
-    let pos = data
-        .rooms
-        .iter()
-        .position(|r| r.id == room_id)
-        .ok_or_else(|| format!("未知聊天室: {room_id}"))?;
-    data.rooms.remove(pos);
-    drop(data);
-    save_data(&state);
+    let store = state.store.lock().unwrap();
+    store.delete_room(&room_id).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 #[tauri::command]
-fn create_bot(state: tauri::State<AppState>, input: BotInput) -> Bot {
-    let mut data = state.data.lock().unwrap();
+fn create_bot(state: tauri::State<AppState>, input: BotInput) -> Result<Bot, String> {
+    let store = state.store.lock().unwrap();
     let name = if input.name.trim().is_empty() {
-        let mut n = 1;
-        let mut cand = "BOT".to_string();
-        while data.bots.iter().any(|b| b.name == cand) {
-            n += 1;
-            cand = format!("BOT {n}");
-        }
-        cand
+        store.unique_bot_name().map_err(|e| e.to_string())?
     } else {
         input.name.trim().to_string()
     };
@@ -421,18 +411,18 @@ fn create_bot(state: tauri::State<AppState>, input: BotInput) -> Bot {
         api_key: input.api_key,
         system_prompt: input.system_prompt,
     };
-    data.bots.push(bot.clone());
-    drop(data);
-    save_data(&state);
-    bot
+    store.insert_bot(&bot).map_err(|e| e.to_string())?;
+    Ok(bot)
 }
 
 #[tauri::command]
 fn update_bot(state: tauri::State<AppState>, bot_id: String, input: BotInput) -> Result<(), String> {
-    let mut data = state.data.lock().unwrap();
-    let bot = data
+    let store = state.store.lock().unwrap();
+    let mut bot = store
+        .load_data()
+        .map_err(|e| e.to_string())?
         .bots
-        .iter_mut()
+        .into_iter()
         .find(|b| b.id == bot_id)
         .ok_or_else(|| format!("未知 BOT: {bot_id}"))?;
     bot.name = if input.name.trim().is_empty() { bot.name.clone() } else { input.name.trim().to_string() };
@@ -441,31 +431,13 @@ fn update_bot(state: tauri::State<AppState>, bot_id: String, input: BotInput) ->
     bot.model_id = input.model_id;
     bot.api_key = input.api_key;
     bot.system_prompt = input.system_prompt;
-    drop(data);
-    save_data(&state);
-    Ok(())
+    store.update_bot(&bot).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 fn delete_bot(state: tauri::State<AppState>, bot_id: String) -> Result<(), String> {
-    let mut data = state.data.lock().unwrap();
-    let pos = data
-        .bots
-        .iter()
-        .position(|b| b.id == bot_id)
-        .ok_or_else(|| format!("未知 BOT: {bot_id}"))?;
-    data.bots.remove(pos);
-    for ch in data.channels.iter_mut() {
-        if ch.bot_id.as_deref() == Some(bot_id.as_str()) {
-            ch.bot_id = None;
-        }
-    }
-    for room in data.rooms.iter_mut() {
-        room.bot_ids.retain(|b| b != &bot_id);
-    }
-    drop(data);
-    save_data(&state);
-    Ok(())
+    let store = state.store.lock().unwrap();
+    store.delete_bot(&bot_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -482,23 +454,21 @@ fn create_channel(
         .find(|t| t.id == kind)
         .cloned()
         .ok_or_else(|| format!("未知渠道类型: {kind}"))?;
-    if !state.data.lock().unwrap().bots.iter().any(|b| b.id == bot_id) {
-        return Err(format!("未知 BOT: {bot_id}"));
+    {
+        let store = state.store.lock().unwrap();
+        if !store.bot_exists(&bot_id).map_err(|e| e.to_string())? {
+            return Err(format!("未知 BOT: {bot_id}"));
+        }
     }
     let profile = uuid::Uuid::new_v4().to_string();
     let id = format!("{}-{}", kind, &uuid::Uuid::new_v4().simple().to_string()[..8]);
-    let label = match label {
+    let base_label = match label {
         Some(l) if !l.trim().is_empty() => l.trim().to_string(),
-        _ => {
-            let data = state.data.lock().unwrap();
-            let mut n = 1;
-            let mut candidate = ty.label.clone();
-            while data.channels.iter().any(|c| c.label == candidate) {
-                n += 1;
-                candidate = format!("{} {}", ty.label, n);
-            }
-            candidate
-        }
+        _ => ty.label.clone(),
+    };
+    let label = {
+        let store = state.store.lock().unwrap();
+        store.channel_label_unique(&base_label)
     };
     let inst = ChannelInstance {
         id: id.clone(),
@@ -508,13 +478,15 @@ fn create_channel(
         bot_id: Some(bot_id.clone()),
         last_session: None,
     };
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let size = window.inner_size().map_err(|e| e.to_string())?;
-    let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
+    let sz = window_logical_size(&window)?;
     let wv = create_channel_webview(&window, &ty, &inst, sz)?;
     state.webviews.lock().unwrap().insert(id.clone(), wv);
-    state.data.lock().unwrap().channels.push(inst);
-    save_data(&state);
+    state
+        .store
+        .lock()
+        .unwrap()
+        .insert_channel(&inst)
+        .map_err(|e| e.to_string())?;
     Ok(ChannelInfo {
         id,
         kind,
@@ -527,18 +499,8 @@ fn create_channel(
 
 #[tauri::command]
 fn rename_channel(state: tauri::State<AppState>, channel_id: String, label: String) -> Result<(), String> {
-    let mut data = state.data.lock().unwrap();
-    let ch = data
-        .channels
-        .iter_mut()
-        .find(|c| c.id == channel_id)
-        .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
-    if !label.trim().is_empty() {
-        ch.label = label.trim().to_string();
-    }
-    drop(data);
-    save_data(&state);
-    Ok(())
+    let store = state.store.lock().unwrap();
+    store.update_channel_label(&channel_id, label.trim()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -547,33 +509,24 @@ fn duplicate_channel(
     state: tauri::State<AppState>,
     channel_id: String,
 ) -> Result<ChannelInfo, String> {
-    let (orig, ty) = {
-        let data = state.data.lock().unwrap();
-        let orig = data
-            .channels
-            .iter()
-            .find(|c| c.id == channel_id)
-            .cloned()
-            .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
-        let ty = state
-            .types
-            .iter()
-            .find(|t| t.id == orig.kind)
-            .cloned()
-            .ok_or_else(|| format!("未知渠道类型: {}", orig.kind))?;
-        (orig, ty)
+    let orig = {
+        let store = state.store.lock().unwrap();
+        store
+            .get_channel(&channel_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("未知渠道: {channel_id}"))?
     };
+    let ty = state
+        .types
+        .iter()
+        .find(|t| t.id == orig.kind)
+        .cloned()
+        .ok_or_else(|| format!("未知渠道类型: {}", orig.kind))?;
     let profile = uuid::Uuid::new_v4().to_string();
     let id = format!("{}-{}", orig.kind, &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let label = {
-        let data = state.data.lock().unwrap();
-        let mut n = 1;
-        let mut cand = format!("{} 副本", orig.label);
-        while data.channels.iter().any(|c| c.label == cand) {
-            n += 1;
-            cand = format!("{} 副本 {}", orig.label, n);
-        }
-        cand
+        let store = state.store.lock().unwrap();
+        store.channel_label_unique(&format!("{} 副本", orig.label))
     };
     let inst = ChannelInstance {
         id: id.clone(),
@@ -583,13 +536,15 @@ fn duplicate_channel(
         bot_id: None,
         last_session: None,
     };
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let size = window.inner_size().map_err(|e| e.to_string())?;
-    let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
+    let sz = window_logical_size(&window)?;
     let wv = create_channel_webview(&window, &ty, &inst, sz)?;
     state.webviews.lock().unwrap().insert(id.clone(), wv);
-    state.data.lock().unwrap().channels.push(inst);
-    save_data(&state);
+    state
+        .store
+        .lock()
+        .unwrap()
+        .insert_channel(&inst)
+        .map_err(|e| e.to_string())?;
     Ok(ChannelInfo {
         id,
         kind: orig.kind,
@@ -606,21 +561,15 @@ fn connect_channel(
     channel_id: String,
     bot_id: Option<String>,
 ) -> Result<(), String> {
-    let mut data = state.data.lock().unwrap();
+    let store = state.store.lock().unwrap();
     if let Some(bid) = &bot_id {
-        if !data.bots.iter().any(|b| b.id == *bid) {
+        if !store.bot_exists(bid).map_err(|e| e.to_string())? {
             return Err(format!("未知 BOT: {bid}"));
         }
     }
-    let ch = data
-        .channels
-        .iter_mut()
-        .find(|c| c.id == channel_id)
-        .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
-    ch.bot_id = bot_id;
-    drop(data);
-    save_data(&state);
-    Ok(())
+    store
+        .update_channel_bot(&channel_id, bot_id.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -630,13 +579,13 @@ async fn remove_channel(
     channel_id: String,
 ) -> Result<(), String> {
     let inst = {
-        let mut data = state.data.lock().unwrap();
-        let pos = data
-            .channels
-            .iter()
-            .position(|c| c.id == channel_id)
+        let store = state.store.lock().unwrap();
+        let inst = store
+            .get_channel(&channel_id)
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
-        data.channels.remove(pos)
+        store.delete_channel(&channel_id).map_err(|e| e.to_string())?;
+        inst
     };
     if let Some(wv) = state.webviews.lock().unwrap().remove(&channel_id) {
         let _ = wv.close();
@@ -649,7 +598,6 @@ async fn remove_channel(
             *active = None;
         }
     }
-    save_data(state.inner());
     if let Ok(uuid) = uuid::Uuid::parse_str(&inst.profile) {
         let _ = app.remove_profile(*uuid.as_bytes()).await;
     }
@@ -663,7 +611,12 @@ fn channel_status_update(state: tauri::State<AppState>, channel_id: String, logg
 
 #[tauri::command]
 fn get_channel_statuses(state: tauri::State<AppState>) -> Vec<ChannelStatusDto> {
-    let ids: Vec<String> = state.data.lock().unwrap().channels.iter().map(|c| c.id.clone()).collect();
+    let ids: Vec<String> = state
+        .store
+        .lock()
+        .unwrap()
+        .list_channel_ids()
+        .unwrap_or_default();
     let logged = state.logged_in.lock().unwrap().clone();
     let busy = state.busy.lock().unwrap().clone();
     let active = state.active.lock().unwrap().clone();
@@ -683,7 +636,12 @@ fn set_active_channel(
     state: tauri::State<AppState>,
     channel_id: Option<String>,
 ) -> Result<(), String> {
-    let ids: Vec<String> = state.data.lock().unwrap().channels.iter().map(|c| c.id.clone()).collect();
+    let ids: Vec<String> = state
+        .store
+        .lock()
+        .unwrap()
+        .list_channel_ids()
+        .unwrap_or_default();
     let target = match channel_id {
         Some(id) if ids.contains(&id) => Some(id),
         Some(id) => return Err(format!("未知渠道: {id}")),
@@ -691,10 +649,7 @@ fn set_active_channel(
     };
     *state.active.lock().unwrap() = target.clone();
 
-    let scale = window.scale_factor().map_err(|e| e.to_string())?;
-    let size = window.inner_size().map_err(|e| e.to_string())?;
-    let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
-
+    let sz = window_logical_size(&window)?;
     let map = state.webviews.lock().unwrap();
     for id in &ids {
         if let Some(wv) = map.get(id) {
@@ -709,6 +664,64 @@ fn set_active_channel(
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+fn create_session(state: tauri::State<AppState>, session_id: String, room_id: String) -> Result<(), String> {
+    let store = state.store.lock().unwrap();
+    if store.get_room(&room_id).map_err(|e| e.to_string())?.is_none() {
+        return Err(format!("未知聊天室: {room_id}"));
+    }
+    if store.session_exists(&session_id).map_err(|e| e.to_string())? {
+        store.set_active_session(&room_id, &session_id).map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    store
+        .create_session(&SessionMeta {
+            id: session_id,
+            room_id,
+            created_at: now_ms(),
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_active_session(state: tauri::State<AppState>, room_id: String, session_id: String) -> Result<(), String> {
+    state
+        .store
+        .lock()
+        .unwrap()
+        .set_active_session(&room_id, &session_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_session_messages(
+    state: tauri::State<AppState>,
+    session_id: String,
+    messages: serde_json::Value,
+) -> Result<(), String> {
+    let text = serde_json::to_string(&messages).map_err(|e| e.to_string())?;
+    state
+        .store
+        .lock()
+        .unwrap()
+        .save_session_messages(&session_id, &text)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_session_messages(
+    state: tauri::State<AppState>,
+    session_id: String,
+) -> Result<serde_json::Value, String> {
+    let text = state
+        .store
+        .lock()
+        .unwrap()
+        .get_session_messages(&session_id)
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::from_str(&text).unwrap_or(serde_json::Value::Array(Vec::new())))
 }
 
 #[tauri::command]
@@ -731,12 +744,10 @@ async fn ask_channel_inner(
     session_id: Option<&str>,
 ) -> Result<ChannelReply, String> {
     let (inst, ty) = {
-        let data = state.data.lock().unwrap();
-        let inst = data
-            .channels
-            .iter()
-            .find(|c| c.id == channel_id)
-            .cloned()
+        let store = state.store.lock().unwrap();
+        let inst = store
+            .get_channel(channel_id)
+            .map_err(|e| e.to_string())?
             .ok_or_else(|| format!("未知渠道: {channel_id}"))?;
         let ty = state
             .types
@@ -776,13 +787,8 @@ async fn ask_channel_inner(
         Ok(Ok(msg)) => {
             if msg.ok {
                 if let Some(sid) = session_id {
-                    {
-                        let mut data = state.data.lock().unwrap();
-                        if let Some(c) = data.channels.iter_mut().find(|c| c.id == channel_id) {
-                            c.last_session = Some(sid.to_string());
-                        }
-                    }
-                    save_data(state);
+                    let store = state.store.lock().unwrap();
+                    let _ = store.update_channel_last_session(channel_id, sid);
                 }
                 Ok(ChannelReply {
                     channel_id: channel_id.to_string(),
@@ -827,7 +833,7 @@ pub fn run() {
             list_channel_types,
             get_state,
             create_room,
-                        rename_room,
+            rename_room,
             add_room_bot,
             remove_room_bot,
             delete_room,
@@ -843,21 +849,32 @@ pub fn run() {
             channel_result,
             channel_status_update,
             get_channel_statuses,
-            set_active_channel
+            set_active_channel,
+            create_session,
+            set_active_session,
+            save_session_messages,
+            get_session_messages
         ])
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
             let _ = std::fs::create_dir_all(&config_dir);
             let types = load_types(&config_dir);
-            let data = load_data(&config_dir);
+            let mut store = Store::open(&config_dir.join("monkeychat.db")).map_err(|e| format!("open db failed: {e}"))?;
+            if store.is_empty().map_err(|e| e.to_string())? {
+                let p = config_dir.join("data.json");
+                if let Ok(s) = std::fs::read_to_string(&p) {
+                    if let Ok(data) = serde_json::from_str::<PersistedData>(&s) {
+                        store.import_persisted(&data).map_err(|e| format!("import failed: {e}"))?;
+                        let _ = std::fs::rename(&p, config_dir.join("data.json.migrated"));
+                    }
+                }
+            }
+
+            let data = store.load_data().map_err(|e| e.to_string())?;
             let window = app
                 .get_window("main")
                 .ok_or_else(|| "main window not found".to_string())?;
-
-            let scale = window.scale_factor()?;
-            let size = window.inner_size()?;
-            let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
-
+            let sz = window_logical_size(&window)?;
             let mut webviews = HashMap::new();
             for inst in &data.channels {
                 if let Some(ty) = types.iter().find(|t| t.id == inst.kind) {
@@ -872,8 +889,7 @@ pub fn run() {
 
             app.manage(AppState {
                 types,
-                config_dir,
-                data: Mutex::new(data),
+                store: Mutex::new(store),
                 webviews: Mutex::new(webviews),
                 pending: Mutex::new(HashMap::new()),
                 counter: AtomicU64::new(1),
@@ -887,9 +903,7 @@ pub fn run() {
                 if let WindowEvent::Resized(_) = event {
                     let state = handle.state::<AppState>();
                     let Some(win) = handle.get_window("main") else { return };
-                    let scale = win.scale_factor().unwrap_or(1.0);
-                    let Ok(size) = win.inner_size() else { return };
-                    let sz = expanded_size(size.width as f64 / scale, size.height as f64 / scale);
+                    let Ok(sz) = window_logical_size(&win) else { return };
                     let active = state.active.lock().unwrap().clone();
                     if let Some(id) = active {
                         if let Some(wv) = state.webviews.lock().unwrap().get(&id) {

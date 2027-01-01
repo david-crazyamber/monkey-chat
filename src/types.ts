@@ -37,12 +37,20 @@ export interface Room {
   id: string;
   name: string;
   botIds: string[];
+  activeSessionId: string;
+}
+
+export interface SessionMeta {
+  id: string;
+  room_id: string;
+  created_at: number;
 }
 
 export interface AppDataDto {
   rooms: Room[];
   bots: Bot[];
   channels: ChannelInfo[];
+  sessions: SessionMeta[];
 }
 
 export interface ChannelReply {

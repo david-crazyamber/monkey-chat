@@ -4,7 +4,7 @@ import type { Agent } from "@mariozechner/pi-agent-core";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@mariozechner/pi-ai";
 import { createAgent } from "./agent";
 import ConfigCanvas from "./ConfigCanvas";
-import type { AppDataDto, Bot, ChannelInfo, ChannelStatus, ChannelTypeInfo, Room, RoundDetails, RoundReply } from "./types";
+import type { AppDataDto, Bot, ChannelStatus, ChannelTypeInfo, Room, RoundDetails, RoundReply } from "./types";
 
 type AnyMessage = UserMessage | AssistantMessage | ToolResultMessage;
 
@@ -15,6 +15,11 @@ interface SessionState {
   busy: boolean;
   status: string;
   error: string;
+  loaded: boolean;
+}
+
+function emptySession(id: string): SessionState {
+  return { id, messages: [], streaming: null, busy: false, status: "", error: "", loaded: false };
 }
 
 function shorten(s: string, n: number) {
@@ -62,6 +67,10 @@ function RichText({
   );
 }
 
+function botReadyFor(b: Bot): boolean {
+  return !!(b.apiKey && b.modelId && b.baseUrl);
+}
+
 function ChatMessages({
   messages,
   streaming,
@@ -101,7 +110,7 @@ function ChatMessages({
           {calls.map((c) => (
             <div key={c.id} className="tool-chip">
               询问频道：
-              {typeof c.arguments?.question === "string" ? shorten(c.arguments.question, 60) : "…"}
+              {typeof c.arguments?.question === "string" ? shorten(c.arguments.question || "", 60) : "…"}
             </div>
           ))}
           {text ? (
@@ -122,7 +131,7 @@ function ChatMessages({
 
 export default function App() {
   const [types, setTypes] = useState<ChannelTypeInfo[]>([]);
-  const [appData, setAppData] = useState<AppDataDto>({ rooms: [], bots: [], channels: [] });
+  const [appData, setAppData] = useState<AppDataDto>({ rooms: [], bots: [], channels: [], sessions: [] });
   const appDataRef = useRef(appData);
   appDataRef.current = appData;
 
@@ -130,11 +139,7 @@ export default function App() {
   const [fatal, setFatal] = useState("");
   const [view, setView] = useState<"chat" | "config">("chat");
   const [currentRoomId, setCurrentRoomId] = useState<string | null>(null);
-
-  const [roomSessions, setRoomSessions] = useState<Record<string, string[]>>({});
-  const [activeSessionByRoom, setActiveSessionByRoom] = useState<Record<string, string>>({});
   const [sessions, setSessions] = useState<Record<string, SessionState>>({});
-
   const [statuses, setStatuses] = useState<Record<string, ChannelStatus>>({});
   const [activeChannel, setActiveChannel] = useState<string | null>(null);
   const [highlight, setHighlight] = useState<string | null>(null);
@@ -144,22 +149,27 @@ export default function App() {
   const [roomCreateErr, setRoomCreateErr] = useState("");
 
   const agentsRef = useRef(new Map<string, Agent>());
+  const creatingRoomsRef = useRef(new Set<string>());
+
+  const reload = useCallback(async () => {
+    const data = await invoke<AppDataDto>("get_state");
+    setAppData(data);
+    appDataRef.current = data;
+  }, []);
 
   useEffect(() => {
     void (async () => {
       try {
         const t = await invoke<ChannelTypeInfo[]>("list_channel_types");
         setTypes(t);
-        const data = await invoke<AppDataDto>("get_state");
-        setAppData(data);
-        appDataRef.current = data;
+        await reload();
         setDataLoaded(true);
       } catch (e) {
         setFatal(String(e));
         setDataLoaded(true);
       }
     })();
-  }, []);
+  }, [reload]);
 
   useEffect(() => {
     if (!dataLoaded) return;
@@ -183,30 +193,14 @@ export default function App() {
       if (currentRoomId) setCurrentRoomId(null);
       return;
     }
-    if (!currentRoomId || !appData.rooms.some((r) => r.id === currentRoomId)) setCurrentRoomId(appData.rooms[0].id);
+    if (!currentRoomId || !appData.rooms.some((r) => r.id === currentRoomId)) {
+      setCurrentRoomId(appData.rooms[0].id);
+    }
   }, [dataLoaded, appData.rooms, currentRoomId]);
 
-  const setActive = useCallback((id: string | null) => {
-    setActiveChannel(id);
-    invoke("set_active_channel", { channelId: id }).catch(() => {});
-  }, []);
-
-  const switchView = useCallback(
-    (v: "chat" | "config") => {
-      setActive(null);
-      setView(v);
-    },
-    [setActive],
-  );
-
-  const reload = useCallback(async () => {
-    const data = await invoke<AppDataDto>("get_state");
-    setAppData(data);
-    appDataRef.current = data;
-  }, []);
-
-  const attachAgent = useCallback((sessionId: string, bot: Bot) => {
-    if (!bot.apiKey || !bot.modelId || !bot.baseUrl) return;
+  const attachAgent = useCallback((sessionId: string, bot: Bot, initialMessages?: AnyMessage[]): Agent | null => {
+    const existing = agentsRef.current.get(sessionId);
+    if (existing && initialMessages === undefined) return existing;
     try {
       const agent = createAgent({
         provider: bot.provider,
@@ -217,12 +211,20 @@ export default function App() {
         sessionId,
         getChannels: () => appDataRef.current.channels.filter((c) => c.botId === bot.id),
       });
+      if (initialMessages) agent.state.messages = [...initialMessages];
       agentsRef.current.set(sessionId, agent);
+      const persist = () => {
+        invoke("save_session_messages", { sessionId, messages: agent.state.messages }).catch((e) => {
+          console.warn("persist session messages failed", e);
+        });
+      };
       agent.subscribe((event) => {
+        if (event.type === "message_end" || event.type === "agent_end" || event.type === "tool_execution_end") {
+          persist();
+        }
         setSessions((prev) => {
-          const cur = prev[sessionId];
-          if (!cur) return prev;
-          const next = { ...cur };
+          const cur = prev[sessionId] ?? { ...emptySession(sessionId), loaded: true };
+          const next: SessionState = { ...cur };
           if (event.type === "agent_start") {
             next.busy = true;
             next.error = "";
@@ -245,30 +247,16 @@ export default function App() {
           return { ...prev, [sessionId]: next };
         });
       });
+      return agent;
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
-      setSessions((prev) =>
-        prev[sessionId] ? { ...prev, [sessionId]: { ...prev[sessionId], error: msg } } : prev,
-      );
-    }
-  }, []);
-
-  const createSessionForRoom = useCallback(
-    (roomId: string) => {
-      const data = appDataRef.current;
-      const room = data.rooms.find((r) => r.id === roomId);
-      const bot = room ? (data.bots.find((b) => b.id === room.botIds[0]) ?? null) : null;
-      const id = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
-      setRoomSessions((prev) => ({ ...prev, [roomId]: [...(prev[roomId] ?? []), id] }));
-      setActiveSessionByRoom((prev) => ({ ...prev, [roomId]: id }));
       setSessions((prev) => ({
         ...prev,
-        [id]: { id, messages: [], streaming: null, busy: false, status: "", error: "" },
+        [sessionId]: { ...(prev[sessionId] ?? emptySession(sessionId)), loaded: true, error: msg },
       }));
-      if (bot) attachAgent(id, bot);
-    },
-    [attachAgent],
-  );
+      return null;
+    }
+  }, []);
 
   const currentRoom: Room | null = appData.rooms.find((r) => r.id === currentRoomId) ?? null;
   const currentBot: Bot | null = currentRoom
@@ -278,28 +266,93 @@ export default function App() {
     () => (currentBot ? appData.channels.filter((c) => c.botId === currentBot.id) : []),
     [appData.channels, currentBot],
   );
-  const currentSessionId = currentRoom ? activeSessionByRoom[currentRoom.id] : undefined;
+  const roomSessionList = useMemo(
+    () => (currentRoom ? appData.sessions.filter((s) => s.room_id === currentRoom.id) : []),
+    [appData.sessions, currentRoom],
+  );
+  const currentSessionId = currentRoom
+    ? (currentRoom.activeSessionId && roomSessionList.some((s) => s.id === currentRoom.activeSessionId)
+        ? currentRoom.activeSessionId
+        : roomSessionList[0]?.id)
+    : undefined;
   const currentSession = currentSessionId ? sessions[currentSessionId] : undefined;
 
-  useEffect(() => {
-    if (!currentRoom) return;
-    if (activeSessionByRoom[currentRoom.id]) return;
-    createSessionForRoom(currentRoom.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentRoom?.id, activeSessionByRoom, dataLoaded]);
-
-  const onCite = useCallback(
-    (r: RoundReply) => {
-      setCitation(r);
-      setHighlight(r.channelId);
-      window.setTimeout(() => setHighlight((cur) => (cur === r.channelId ? null : cur)), 5000);
-      setActiveChannel(r.channelId);
-      invoke("set_active_channel", { channelId: r.channelId }).catch(() => {});
+  const createSession = useCallback(
+    async (roomId: string) => {
+      const sid = `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        await invoke("create_session", { sessionId: sid, roomId });
+        await reload();
+        setSessions((prev) => ({ ...prev, [sid]: { ...emptySession(sid), loaded: true } }));
+        const room = appDataRef.current.rooms.find((r) => r.id === roomId);
+        const bot = room ? (appDataRef.current.bots.find((b) => b.id === room.botIds[0]) ?? null) : null;
+        if (bot) attachAgent(sid, bot, []);
+      } catch (e) {
+        setFatal(String(e));
+      }
     },
-    [],
+    [attachAgent, reload],
   );
 
-  const botReady = !!(currentBot && currentBot.apiKey && currentBot.modelId && currentBot.baseUrl);
+  // Ensure every room with no sessions gets a first session.
+  useEffect(() => {
+    if (!dataLoaded || !currentRoom) return;
+    if (roomSessionList.length > 0) return;
+    if (creatingRoomsRef.current.has(currentRoom.id)) return;
+    creatingRoomsRef.current.add(currentRoom.id);
+    void createSession(currentRoom.id).finally(() => {
+      creatingRoomsRef.current.delete(currentRoom.id);
+    });
+  }, [dataLoaded, currentRoom, roomSessionList.length, createSession]);
+
+  // Load messages for the active session from SQLite when not loaded yet.
+  useEffect(() => {
+    if (!currentSessionId || !currentRoom) return;
+    const existing = sessions[currentSessionId];
+    if (existing?.loaded) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const msgs = await invoke<AnyMessage[]>("get_session_messages", { sessionId: currentSessionId });
+        if (cancelled) return;
+        const parsed = Array.isArray(msgs) ? msgs : [];
+        setSessions((prev) => ({
+          ...prev,
+          [currentSessionId]: { ...emptySession(currentSessionId), messages: parsed, loaded: true },
+        }));
+        if (currentBot && botReadyFor(currentBot)) attachAgent(currentSessionId, currentBot, parsed);
+      } catch (e) {
+        if (!cancelled) setFatal(String(e));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentSessionId, currentRoom?.id, currentBot?.id, sessions[currentSessionId ?? ""]?.loaded]);
+
+  const setActive = useCallback((id: string | null) => {
+    setActiveChannel(id);
+    invoke("set_active_channel", { channelId: id }).catch(() => {});
+  }, []);
+
+  const switchView = useCallback(
+    (v: "chat" | "config") => {
+      setActive(null);
+      setView(v);
+    },
+    [setActive],
+  );
+
+  const onCite = useCallback((r: RoundReply) => {
+    setCitation(r);
+    setHighlight(r.channelId);
+    window.setTimeout(() => setHighlight((cur) => (cur === r.channelId ? null : cur)), 5000);
+    setActiveChannel(r.channelId);
+    invoke("set_active_channel", { channelId: r.channelId }).catch(() => {});
+  }, []);
+
+  const botReady = !!(currentBot && botReadyFor(currentBot));
 
   const send = async () => {
     const sid = currentSessionId;
@@ -318,20 +371,31 @@ export default function App() {
     setInput("");
     let agent = agentsRef.current.get(sid);
     if (!agent) {
-      attachAgent(sid, currentBot);
-      agent = agentsRef.current.get(sid);
+      agent = attachAgent(sid, currentBot) ?? undefined;
     }
     if (!agent) return;
     try {
       await agent.prompt(text);
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
-      setSessions((prev) => (prev[sid] ? { ...prev, [sid]: { ...prev[sid], error: msg } } : prev));
+      setSessions((prev) =>
+        prev[sid] ? { ...prev, [sid]: { ...prev[sid], error: msg } } : prev,
+      );
     }
   };
 
   const newChat = () => {
-    if (currentRoom) createSessionForRoom(currentRoom.id);
+    if (currentRoom) void createSession(currentRoom.id);
+  };
+
+  const switchSession = async (sid: string) => {
+    if (!currentRoom || !sid) return;
+    try {
+      await invoke("set_active_session", { roomId: currentRoom.id, sessionId: sid });
+      await reload();
+    } catch (e) {
+      setFatal(String(e));
+    }
   };
 
   const createRoom = async (name: string) => {
@@ -388,7 +452,7 @@ export default function App() {
           ) : appData.rooms.length === 0 ? (
             <div className="empty-hint onboarding">
               <h2>还没有聊天室</h2>
-              <p>先建一个聊天室，之后点聊天房间旁边的「配置」去配 BOT 和渠道。</p>
+              <p>先建一个聊天室，之后点聊天室旁边的「配置」去配 BOT 和渠道。</p>
               <div className="create-room-row">
                 <input
                   value={newRoomName}
@@ -422,12 +486,11 @@ export default function App() {
                 </button>
                 <select
                   value={currentSessionId ?? ""}
-                  onChange={(e) =>
-                    setActiveSessionByRoom((prev) => ({ ...prev, [currentRoom.id]: e.target.value }))
-                  }
+                  onChange={(e) => void switchSession(e.target.value)}
+                  disabled={!roomSessionList.length}
                 >
-                  {(roomSessions[currentRoom.id] ?? []).map((sid, i) => (
-                    <option key={sid} value={sid}>
+                  {roomSessionList.map((s, i) => (
+                    <option key={s.id} value={s.id}>
                       会话 {i + 1}
                     </option>
                   ))}
@@ -512,10 +575,10 @@ export default function App() {
         {currentBotChannels.map((ch) => {
           const st = statuses[ch.id];
           const busy = !!st?.busy;
-          const loggedIn = st ? st.loggedIn : null;
+          const loadedIn = st ? st.loggedIn : null;
           const active = activeChannel === ch.id;
-          const stateKey = busy ? "busy" : loggedIn === true ? "in" : loggedIn === false ? "out" : "loading";
-          const stateText = busy ? "工作中" : loggedIn === true ? "已登录" : loggedIn === false ? "未登录" : "加载中";
+          const stateKey = busy ? "busy" : loadedIn === true ? "in" : loadedIn === false ? "out" : "loading";
+          const stateText = busy ? "工作中" : loadedIn === true ? "已登录" : loadedIn === false ? "未登录" : "加载中";
           return (
             <div
               key={ch.id}
@@ -541,7 +604,6 @@ export default function App() {
         ) : null}
         <div className="panel-hint">点渠道可放大窗口，在里面登录或直接对话</div>
       </aside>
-
 
       {citation ? (
         <div className="modal-mask" onClick={() => setCitation(null)}>
