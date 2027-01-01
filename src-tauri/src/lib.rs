@@ -42,6 +42,8 @@ struct ChannelDef {
     label: String,
     url: String,
     color: String,
+    #[serde(default, rename = "stripTauriGlobal")]
+    strip_tauri_global: bool,
     adapter: AdapterConfig,
 }
 
@@ -113,6 +115,7 @@ fn probe_script(def: &ChannelDef) -> String {
     let cfg = serde_json::json!({
         "channelId": def.id,
         "loggedIn": def.adapter.logged_in,
+        "stripTauriGlobal": def.strip_tauri_global,
     });
     format!(
         "(function() {{ const cfg = {cfg}; {body}\n }})();",
