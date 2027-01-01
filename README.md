@@ -19,7 +19,7 @@ pnpm tauri dev     # 开发模式
 pnpm tauri build   # 打包 dmg
 ```
 
-首次使用：右上角「设置」里填 LLM 配置。提供方默认是「自定义网关（Anthropic Messages）」：Base URL 默认 `https://ark.cn-beijing.volces.com/api/coding`，模型 ID 预置 `doubao-seed-evolving`（也可手输其他 ID），只需填入 API key。也可以切回内置的 openai / anthropic / deepseek 等提供方。右侧频道窗口第一次打开时，如需登录请直接在窗口内登录。
+首次使用：右上角「设置」里填 LLM 配置。接口协议只有两个选项：自定义 Anthropic（Messages）和自定义 OpenAI（Chat Completions）；默认是 Anthropic，Base URL 默认 `https://ark.cn-beijing.volces.com/api/coding`，模型 ID 预置 `doubao-seed-evolving`（也可手输其他 ID），只需填入 API key。右侧频道窗口第一次打开时，如需登录请直接在窗口内登录。
 
 ## 结构
 

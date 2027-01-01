@@ -1,27 +1,25 @@
 import { Agent } from "@mariozechner/pi-agent-core";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
-import { Type, getModel } from "@mariozechner/pi-ai";
+import { Type } from "@mariozechner/pi-ai";
 import type { Model } from "@mariozechner/pi-ai";
 import { invoke } from "@tauri-apps/api/core";
-import { CUSTOM_PROVIDER } from "./settings";
+import { CUSTOM_OPENAI } from "./settings";
 import type { ChannelInfo, ChannelReply, RoundDetails, RoundReply } from "./types";
 
 export function buildModel(provider: string, modelId: string, customBaseUrl: string): Model<never> {
-  if (provider === CUSTOM_PROVIDER) {
-    return {
-      id: modelId,
-      name: modelId,
-      api: "anthropic-messages",
-      provider: provider as never,
-      baseUrl: customBaseUrl,
-      reasoning: false,
-      input: ["text"],
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: 128000,
-      maxTokens: 8192,
-    } as unknown as Model<never>;
-  }
-  return getModel(provider as never, modelId as never);
+  const api = provider === CUSTOM_OPENAI ? "openai-completions" : "anthropic-messages";
+  return {
+    id: modelId,
+    name: modelId,
+    api,
+    provider: provider as never,
+    baseUrl: customBaseUrl,
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128000,
+    maxTokens: 8192,
+  } as unknown as Model<never>;
 }
 
 const SYSTEM_PROMPT = `你是 Monkey Chat 的汇总助手。

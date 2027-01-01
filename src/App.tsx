@@ -4,16 +4,16 @@ import type { Agent } from "@mariozechner/pi-agent-core";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@mariozechner/pi-ai";
 import { createAgent } from "./agent";
 import {
-  CUSTOM_DEFAULT_BASE_URL,
-  CUSTOM_MODELS,
-  CUSTOM_PROVIDER,
+  CUSTOM_ANTHROPIC,
+  CUSTOM_OPENAI,
+  CUSTOM_PROVIDERS,
+  defaultBaseUrl,
   loadSettings,
-  modelList,
+  modelSuggestions,
   providerLabel,
-  providerList,
   saveSettings,
 } from "./settings";
-import type { Settings } from "./settings";
+import type { ProviderId, Settings } from "./settings";
 import type { ChannelInfo, RoundDetails, RoundReply } from "./types";
 
 type AnyMessage = UserMessage | AssistantMessage | ToolResultMessage;
@@ -134,8 +134,7 @@ function SettingsModal({
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState<Settings>(settings);
-  const providers = useMemo(() => providerList(), []);
-  const models = useMemo(() => modelList(draft.provider), [draft.provider]);
+  const suggestions = modelSuggestions(draft.provider);
 
   return (
     <div className="modal-mask" onClick={onClose}>
@@ -144,59 +143,53 @@ function SettingsModal({
           <strong>设置</strong>
         </div>
         <label className="field">
-          <span>LLM 提供方</span>
+          <span>接口协议</span>
           <select
             value={draft.provider}
             onChange={(e) => {
-              const provider = e.target.value;
-              const list = modelList(provider);
-              const modelId = list.some((m) => m.id === draft.modelId) ? draft.modelId : (list[0]?.id ?? "");
-              setDraft({ ...draft, provider, modelId });
+              const provider = e.target.value as ProviderId;
+              const prevDefault = defaultBaseUrl(draft.provider);
+              const customBaseUrl =
+                !draft.customBaseUrl || draft.customBaseUrl === prevDefault
+                  ? defaultBaseUrl(provider)
+                  : draft.customBaseUrl;
+              let modelId = draft.modelId;
+              if (provider === CUSTOM_OPENAI && modelSuggestions(CUSTOM_ANTHROPIC).includes(modelId)) modelId = "";
+              if (provider === CUSTOM_ANTHROPIC && !modelId) modelId = modelSuggestions(CUSTOM_ANTHROPIC)[0] ?? "";
+              setDraft({ ...draft, provider, customBaseUrl, modelId });
             }}
           >
-            {providers.map((p) => (
+            {CUSTOM_PROVIDERS.map((p) => (
               <option key={p} value={p}>
                 {providerLabel(p)}
               </option>
             ))}
           </select>
         </label>
-        {draft.provider === CUSTOM_PROVIDER ? (
-          <>
-            <label className="field">
-              <span>Base URL（Anthropic Messages 协议）</span>
-              <input
-                value={draft.customBaseUrl}
-                onChange={(e) => setDraft({ ...draft, customBaseUrl: e.target.value })}
-                placeholder={CUSTOM_DEFAULT_BASE_URL}
-              />
-            </label>
-            <label className="field">
-              <span>模型 ID（可直接输入）</span>
-              <input
-                list="custom-models"
-                value={draft.modelId}
-                onChange={(e) => setDraft({ ...draft, modelId: e.target.value })}
-              />
-              <datalist id="custom-models">
-                {CUSTOM_MODELS.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
-            </label>
-          </>
-        ) : (
-          <label className="field">
-            <span>模型</span>
-            <select value={draft.modelId} onChange={(e) => setDraft({ ...draft, modelId: e.target.value })}>
-              {models.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
+        <label className="field">
+          <span>Base URL</span>
+          <input
+            value={draft.customBaseUrl}
+            onChange={(e) => setDraft({ ...draft, customBaseUrl: e.target.value })}
+            placeholder={defaultBaseUrl(draft.provider)}
+          />
+        </label>
+        <label className="field">
+          <span>模型 ID</span>
+          <input
+            list={suggestions.length ? "model-suggestions" : undefined}
+            value={draft.modelId}
+            onChange={(e) => setDraft({ ...draft, modelId: e.target.value })}
+            placeholder="模型 ID"
+          />
+          {suggestions.length ? (
+            <datalist id="model-suggestions">
+              {suggestions.map((m) => (
+                <option key={m} value={m} />
               ))}
-            </select>
-          </label>
-        )}
+            </datalist>
+          ) : null}
+        </label>
         <label className="field">
           <span>API Key</span>
           <input
@@ -244,13 +237,6 @@ export default function App() {
       .then(setChannels)
       .catch((e) => setError(String(e)));
   }, []);
-
-  useEffect(() => {
-    if (settings.modelId) return;
-    const models = modelList(settings.provider);
-    if (models.length) updateSettings({ ...settings, modelId: models[0].id });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.provider]);
 
   useEffect(() => {
     if (!settings.apiKey || !settings.modelId) {
@@ -333,11 +319,7 @@ export default function App() {
   };
 
   const channelById = (id: string) => channels.find((c) => c.id === id);
-  const agentReady = !!(
-    settings.apiKey &&
-    settings.modelId &&
-    (settings.provider !== CUSTOM_PROVIDER || settings.customBaseUrl.trim())
-  );
+  const agentReady = !!(settings.apiKey && settings.modelId && settings.customBaseUrl.trim());
 
   return (
     <div className="app">
