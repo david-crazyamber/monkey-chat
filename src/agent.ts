@@ -1,8 +1,28 @@
 import { Agent } from "@mariozechner/pi-agent-core";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type, getModel } from "@mariozechner/pi-ai";
+import type { Model } from "@mariozechner/pi-ai";
 import { invoke } from "@tauri-apps/api/core";
+import { CUSTOM_PROVIDER } from "./settings";
 import type { ChannelInfo, ChannelReply, RoundDetails, RoundReply } from "./types";
+
+export function buildModel(provider: string, modelId: string, customBaseUrl: string): Model<never> {
+  if (provider === CUSTOM_PROVIDER) {
+    return {
+      id: modelId,
+      name: modelId,
+      api: "anthropic-messages",
+      provider: provider as never,
+      baseUrl: customBaseUrl,
+      reasoning: false,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128000,
+      maxTokens: 8192,
+    } as unknown as Model<never>;
+  }
+  return getModel(provider as never, modelId as never);
+}
 
 const SYSTEM_PROMPT = `你是 Monkey Chat 的汇总助手。
 用户问你问题时，如果需要多方观点或事实核查，调用 ask_channels 工具，把同一个问题派发给用户勾选的 AI 频道（元宝、豆包、DeepSeek、千问），等它们各自回答后，对比它们的相同点和差异，给出汇总回答。
@@ -15,6 +35,7 @@ export function createAgent(params: {
   provider: string;
   modelId: string;
   apiKey: string;
+  customBaseUrl: string;
   channels: ChannelInfo[];
   getSelectedChannels: () => string[];
 }): Agent {
@@ -70,7 +91,7 @@ export function createAgent(params: {
     },
   };
 
-  const model = getModel(params.provider as never, params.modelId as never);
+  const model = buildModel(params.provider, params.modelId, params.customBaseUrl);
   return new Agent({
     initialState: {
       systemPrompt: SYSTEM_PROMPT,

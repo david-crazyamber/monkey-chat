@@ -19,7 +19,7 @@ pnpm tauri dev     # 开发模式
 pnpm tauri build   # 打包 dmg
 ```
 
-首次使用：右上角「设置」里选择 LLM 提供方和模型，填入自己的 API key。右侧频道窗口第一次打开时，如需登录请直接在窗口内登录。
+首次使用：右上角「设置」里填 LLM 配置。提供方默认是「自定义网关（Anthropic Messages）」：Base URL 默认 `https://ark.cn-beijing.volces.com/api/plan`，模型 ID 可选 `doubao-seed-2.1-lite`、`glm-5.3-flash`（也可手输其他 ID），只需填入 API key。也可以切回内置的 openai / anthropic / deepseek 等提供方。右侧频道窗口第一次打开时，如需登录请直接在窗口内登录。
 
 ## 结构
 

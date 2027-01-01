@@ -3,7 +3,16 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Agent } from "@mariozechner/pi-agent-core";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@mariozechner/pi-ai";
 import { createAgent } from "./agent";
-import { loadSettings, modelList, providerList, saveSettings } from "./settings";
+import {
+  CUSTOM_DEFAULT_BASE_URL,
+  CUSTOM_MODELS,
+  CUSTOM_PROVIDER,
+  loadSettings,
+  modelList,
+  providerLabel,
+  providerList,
+  saveSettings,
+} from "./settings";
 import type { Settings } from "./settings";
 import type { ChannelInfo, RoundDetails, RoundReply } from "./types";
 
@@ -141,26 +150,53 @@ function SettingsModal({
             onChange={(e) => {
               const provider = e.target.value;
               const list = modelList(provider);
-              setDraft({ ...draft, provider, modelId: list[0]?.id ?? "" });
+              const modelId = list.some((m) => m.id === draft.modelId) ? draft.modelId : (list[0]?.id ?? "");
+              setDraft({ ...draft, provider, modelId });
             }}
           >
             {providers.map((p) => (
               <option key={p} value={p}>
-                {p}
+                {providerLabel(p)}
               </option>
             ))}
           </select>
         </label>
-        <label className="field">
-          <span>模型</span>
-          <select value={draft.modelId} onChange={(e) => setDraft({ ...draft, modelId: e.target.value })}>
-            {models.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        {draft.provider === CUSTOM_PROVIDER ? (
+          <>
+            <label className="field">
+              <span>Base URL（Anthropic Messages 协议）</span>
+              <input
+                value={draft.customBaseUrl}
+                onChange={(e) => setDraft({ ...draft, customBaseUrl: e.target.value })}
+                placeholder={CUSTOM_DEFAULT_BASE_URL}
+              />
+            </label>
+            <label className="field">
+              <span>模型 ID（可直接输入）</span>
+              <input
+                list="custom-models"
+                value={draft.modelId}
+                onChange={(e) => setDraft({ ...draft, modelId: e.target.value })}
+              />
+              <datalist id="custom-models">
+                {CUSTOM_MODELS.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </label>
+          </>
+        ) : (
+          <label className="field">
+            <span>模型</span>
+            <select value={draft.modelId} onChange={(e) => setDraft({ ...draft, modelId: e.target.value })}>
+              {models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="field">
           <span>API Key</span>
           <input
@@ -227,6 +263,7 @@ export default function App() {
         provider: settings.provider,
         modelId: settings.modelId,
         apiKey: settings.apiKey,
+        customBaseUrl: settings.customBaseUrl,
         channels,
         getSelectedChannels: () => settingsRef.current.selectedChannels,
       });
@@ -264,7 +301,7 @@ export default function App() {
       unsub();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.provider, settings.modelId, settings.apiKey, channels]);
+  }, [settings.provider, settings.modelId, settings.apiKey, settings.customBaseUrl, channels]);
 
   const onCite = useCallback((r: RoundReply) => {
     setCitation(r);
@@ -296,7 +333,11 @@ export default function App() {
   };
 
   const channelById = (id: string) => channels.find((c) => c.id === id);
-  const agentReady = !!(settings.apiKey && settings.modelId);
+  const agentReady = !!(
+    settings.apiKey &&
+    settings.modelId &&
+    (settings.provider !== CUSTOM_PROVIDER || settings.customBaseUrl.trim())
+  );
 
   return (
     <div className="app">
