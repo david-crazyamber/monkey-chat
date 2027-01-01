@@ -5,23 +5,24 @@ import "@xyflow/react/dist/style.css";
 import { invoke } from "@tauri-apps/api/core";
 import { DEFAULT_SYSTEM_PROMPT } from "./agent";
 import {
+  CUSTOM_ANTHROPIC,
+  CUSTOM_ANTHROPIC_DEFAULT_BASE_URL,
+  CUSTOM_ANTHROPIC_MODELS,
   CUSTOM_PROVIDERS,
   defaultBaseUrl,
-  loadLegacySettings,
   modelSuggestions,
   providerLabel,
 } from "./settings";
 import type { ProviderId } from "./settings";
 import type { Bot, BotInput, ChannelInfo, ChannelStatus, ChannelTypeInfo, Room } from "./types";
 
-export function legacyBotDefaults(): BotInput {
-  const s = loadLegacySettings();
+function defaultBotInput(): BotInput {
   return {
     name: "",
-    provider: s.provider,
-    baseUrl: s.customBaseUrl || defaultBaseUrl(s.provider),
-    modelId: s.modelId,
-    apiKey: s.apiKey,
+    provider: CUSTOM_ANTHROPIC,
+    baseUrl: CUSTOM_ANTHROPIC_DEFAULT_BASE_URL,
+    modelId: CUSTOM_ANTHROPIC_MODELS[0],
+    apiKey: "",
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
   };
 }
@@ -316,7 +317,7 @@ export default function ConfigCanvas({
 
   const addNewBot = async () => {
     try {
-      const created = await invoke<Bot>("create_bot", { input: legacyBotDefaults() });
+      const created = await invoke<Bot>("create_bot", { input: defaultBotInput() });
       await invoke("add_room_bot", { roomId: room.id, botId: created.id });
       await reload();
     } catch (e) {
