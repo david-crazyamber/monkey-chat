@@ -4,6 +4,7 @@ import type { Agent } from "@mariozechner/pi-agent-core";
 import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from "@mariozechner/pi-ai";
 import { createAgent } from "./agent";
 import ConfigCanvas from "./ConfigCanvas";
+import { FAVICONS } from "./favicons";
 import type { AppDataDto, Bot, ChannelStatus, ChannelTypeInfo, Room, RoundDetails, RoundReply } from "./types";
 
 type AnyMessage = UserMessage | AssistantMessage | ToolResultMessage;
@@ -77,21 +78,6 @@ function formatActivityTime(ts: number): string {
   if (d.toDateString() === now.toDateString()) return `今天 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   if (d.toDateString() === yesterday.toDateString()) return `昨天 ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function channelAbbr(type: string): string {
-  switch (type) {
-    case "yuanbao":
-      return "元";
-    case "doubao":
-      return "豆";
-    case "deepseek":
-      return "D";
-    case "qwen":
-      return "千";
-    default:
-      return type.slice(0, 1).toUpperCase();
-  }
 }
 
 function channelStateText(st?: ChannelStatus): string {
@@ -607,14 +593,13 @@ export default function App() {
                             role="button"
                             tabIndex={-1}
                             className="channel-badge"
-                            style={{ background: ch.color }}
                             title={`${ch.label} · ${channelStateText(statuses[ch.id])}（点击打开窗口）`}
                             onClick={(e) => {
                               e.stopPropagation();
                               setActive(ch.id);
                             }}
                           >
-                            {channelAbbr(ch.type)}
+                            <img className="channel-favicon" src={FAVICONS[ch.type]} alt={ch.label} />
                             <span
                               className={
                                 "badge-dot state-dot-" +

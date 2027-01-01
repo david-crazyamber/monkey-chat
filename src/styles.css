@@ -782,3 +782,17 @@ button.danger-text {
 .state-dot-unknown {
   background: #9ca3af;
 }
+
+.channel-badge {
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+}
+
+.channel-favicon {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
