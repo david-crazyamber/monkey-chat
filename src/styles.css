@@ -796,3 +796,52 @@ button.danger-text {
   height: 15px;
   object-fit: contain;
 }
+
+.app.with-strip .chat {
+  margin-right: 620px;
+}
+
+.app.with-strip .config-view {
+  margin-right: 620px;
+}
+
+.dock-cards {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  right: 240px;
+  width: 380px;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.dock-card {
+  position: absolute;
+  pointer-events: auto;
+  border: 2px solid #d1d5db;
+  border-radius: 8px;
+  background: #f8fafc;
+  padding: 0;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.dock-card:hover {
+  border-color: #e8873a;
+}
+
+.dock-card-tag {
+  position: absolute;
+  left: 4px;
+  bottom: 3px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: #6b7280;
+  background: rgba(255, 255, 255, 0.85);
+  border-radius: 4px;
+  padding: 0 4px;
+  pointer-events: none;
+  max-width: calc(100% - 8px);
+}

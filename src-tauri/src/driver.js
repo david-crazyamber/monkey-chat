@@ -73,8 +73,8 @@ const typeInto = async (el, text) => {
       }
     }
     el.dispatchEvent(new KeyboardEvent("keyup", opts));
-    await sleep(rand(30, 110));
-    if (Math.random() < 0.08) await sleep(rand(200, 500));
+    await sleep(rand(12, 32));
+    if (Math.random() < 0.05) await sleep(rand(80, 200));
   }
   if (isText) el.dispatchEvent(new Event("change", { bubbles: true }));
 };

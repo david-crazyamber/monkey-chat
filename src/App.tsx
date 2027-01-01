@@ -5,6 +5,7 @@ import type { AssistantMessage, ToolCall, ToolResultMessage, UserMessage } from 
 import { createAgent } from "./agent";
 import ConfigCanvas from "./ConfigCanvas";
 import { FAVICONS } from "./favicons";
+import { computeSlotRects, STRIP_W } from "./slots";
 import type { AppDataDto, Bot, ChannelStatus, ChannelTypeInfo, Room, RoundDetails, RoundReply } from "./types";
 
 type AnyMessage = UserMessage | AssistantMessage | ToolResultMessage;
@@ -166,6 +167,13 @@ export default function App() {
   const [citation, setCitation] = useState<RoundReply | null>(null);
   const [input, setInput] = useState("");
   const [newRoomName, setNewRoomName] = useState("");
+  const [winSize, setWinSize] = useState({ w: window.innerWidth, h: window.innerHeight });
+
+  useEffect(() => {
+    const onResize = () => setWinSize({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
   const [roomCreateErr, setRoomCreateErr] = useState("");
 
   const agentsRef = useRef(new Map<string, Agent>());
@@ -430,10 +438,27 @@ export default function App() {
     }
   };
 
+  const dockIds = useMemo(() => {
+    const roomChIds = currentBot ? appData.channels.filter((c) => c.botId === currentBot.id).map((c) => c.id) : [];
+    const rest = appData.channels.map((c) => c.id).filter((id) => !roomChIds.includes(id));
+    return [...roomChIds, ...rest];
+  }, [appData.channels, currentBot]);
+  const dockKey = dockIds.join("|");
+
+  useEffect(() => {
+    void invoke("set_dock_channels", { channelIds: dockIds }).catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dockKey]);
+
+  const hasStrip = dockIds.length > 0;
+  const slotCards = useMemo(
+    () => computeSlotRects(dockIds, winSize.w, winSize.h),
+    [dockIds, winSize],
+  );
   const topError = fatal || currentSession?.error || "";
 
   return (
-    <div className="app">
+    <div className={"app" + (hasStrip ? " with-strip" : "")}>
       {view === "config" ? (
         currentRoom ? (
           <ConfigCanvas
@@ -557,6 +582,31 @@ export default function App() {
           )}
         </div>
       )}
+
+      {hasStrip ? (
+        <div className="dock-cards">
+          {slotCards.map((card) => {
+            const ch = appData.channels.find((c) => c.id === card.channelId);
+            if (!ch) return null;
+            const st = statuses[ch.id];
+            return (
+              <button
+                key={card.channelId}
+                className="dock-card"
+                style={{ left: card.x, top: card.y, width: card.w, height: card.h }}
+                title={`${ch.label}（点击放大窗口）`}
+                onClick={() => setActive(ch.id)}
+              >
+                <span className="dock-card-tag">
+                  <img src={FAVICONS[ch.type]} alt="" className="channel-favicon" />
+                  <span>{ch.label}</span>
+                  <span className="dock-card-state">{channelStateText(st)}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
 
       <aside className="channel-panel">
         <div className="panel-title">聊天室</div>

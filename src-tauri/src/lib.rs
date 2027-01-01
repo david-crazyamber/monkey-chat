@@ -9,9 +9,15 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use storage::Store;
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::WebviewWindowBuilder;
-use tauri::{Manager, WebviewUrl, WindowEvent};
+use tauri::{LogicalPosition, LogicalSize, PhysicalPosition, Position, Size, Manager, WebviewUrl, WindowEvent};
 use tokio::sync::oneshot;
 
+
+const SIDEBAR_W: f64 = 240.0;
+const STRIP_W: f64 = 380.0;
+const DOCK_GAP: f64 = 8.0;
+const DOCK_TOP: f64 = 12.0;
+const SLOT_PAD: f64 = 3.0;
 
 fn default_input_timeout() -> u64 {
     20000
@@ -198,9 +204,12 @@ struct DriverReply {
 }
 
 struct AppState {
+    app: tauri::AppHandle,
     types: Vec<ChannelType>,
     store: Mutex<Store>,
     webviews: Mutex<HashMap<String, tauri::WebviewWindow>>,
+    enlarged: Mutex<HashMap<String, bool>>,
+    dock_ids: Mutex<Vec<String>>,
     counter: AtomicU64,
     ready: Mutex<HashMap<String, Option<bool>>>,
     busy: Mutex<HashMap<String, bool>>,
@@ -260,6 +269,92 @@ fn init_script(ty: &ChannelType) -> String {
     )
 }
 
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SlotRect {
+    channel_id: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+fn slot_rects_logical(iw: f64, ih: f64, ids: &[String]) -> Vec<(String, f64, f64, f64, f64)> {
+    let n = ids.len().max(1) as f64;
+    let avail_h = (ih - DOCK_TOP * 2.0 - DOCK_GAP * (n - 1.0)).max(60.0);
+    let mut card_w = STRIP_W - 8.0;
+    let mut card_h = card_w * 9.0 / 16.0;
+    if card_h * n > avail_h {
+        card_h = (avail_h / n).max(50.0);
+        card_w = card_h * 16.0 / 9.0;
+    }
+    let strip_left = (iw - SIDEBAR_W - STRIP_W).max(0.0);
+    let x = strip_left + (STRIP_W - card_w) / 2.0;
+    ids.iter()
+        .enumerate()
+        .map(|(i, id)| (id.clone(), x, DOCK_TOP + i as f64 * (card_h + DOCK_GAP), card_w, card_h))
+        .collect()
+}
+
+fn inner_metrics(window: &tauri::Window) -> Result<(f64, f64, f64, f64, f64, f64), String> {
+    let scale = window.scale_factor().map_err(|e| e.to_string())?;
+    let pos = window.inner_position().map_err(|e| e.to_string())?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let iw = size.width as f64 / scale;
+    let ih = size.height as f64 / scale;
+    Ok((pos.x as f64, pos.y as f64, scale, iw, ih, scale))
+}
+
+fn dock_one_channel(state: &AppState, channel_id: &str) {
+    let main = match state.app.get_window("main") {
+        Some(m) => m,
+        None => return,
+    };
+    let (px, py, scale, iw, ih, _) = match inner_metrics(&main) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let ids = state.dock_ids.lock().unwrap().clone();
+    let rects = slot_rects_logical(iw, ih, &ids);
+    let mut target = None;
+    for (id, x, y, w, h) in &rects {
+        if id == channel_id {
+            target = Some((x, y, w, h));
+            break;
+        }
+    }
+    let (x, y, w, h) = match target {
+        Some(v) => v,
+        None => return,
+    };
+    state.enlarged.lock().unwrap().insert(channel_id.to_string(), false);
+    if let Ok(map) = state.webviews.lock() {
+        if let Some(wv) = map.get(channel_id) {
+            let _ = wv.unminimize();
+            let _ = wv.set_position(Position::Physical(PhysicalPosition::new(
+                (px + (*x + SLOT_PAD) * scale) as i32,
+                (py + (*y + SLOT_PAD) * scale) as i32,
+            )));
+            let _ = wv.set_size(Size::Physical(tauri::PhysicalSize::new(
+                ((*w - SLOT_PAD * 2.0) * scale).max(80.0) as u32,
+                ((*h - SLOT_PAD * 2.0) * scale).max(50.0) as u32,
+            )));
+            let _ = wv.show();
+            let _ = wv.set_ignore_cursor_events(true);
+        }
+    }
+}
+
+fn layout_all_docked(state: &AppState) {
+    let ids = state.dock_ids.lock().unwrap().clone();
+    for id in &ids {
+        let is_enlarged = state.enlarged.lock().unwrap().get(id).copied().unwrap_or(false);
+        if !is_enlarged {
+            dock_one_channel(state, id);
+        }
+    }
+}
+
 fn create_channel_window(
     app: &tauri::AppHandle,
     ty: &ChannelType,
@@ -271,20 +366,26 @@ fn create_channel_window(
     let title = format!("{} · {}", inst.label, ty.label);
     let builder = WebviewWindowBuilder::new(app, &window_label, WebviewUrl::External(url))
         .title(&title)
-        .inner_size(960.0, 700.0)
-        .min_inner_size(420.0, 300.0)
+        .inner_size(360.0, 202.0)
+        .min_inner_size(200.0, 112.0)
         .resizable(true)
-        .position(120.0, 120.0)
-        .visible(false)
+        .visible(true)
         .profile_identifier(*profile.as_bytes())
         .initialization_script(init_script(ty))
         .background_throttling(BackgroundThrottlingPolicy::Disabled);
     let wwin = builder.build().map_err(|e| e.to_string())?;
-    let handle_for_close = wwin.clone();
+    let _ = wwin.set_ignore_cursor_events(true);
+
+    let app_for_event = app.clone();
+    let cid = inst.id.clone();
     wwin.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
+            let st = app_for_event.state::<AppState>();
+            if !st.webviews.lock().unwrap().contains_key(&cid) {
+                return; // being removed permanently
+            }
             api.prevent_close();
-            let _ = handle_for_close.hide();
+            dock_one_channel(&st, &cid);
         }
     });
     Ok(wwin)
@@ -478,6 +579,18 @@ fn create_channel(
         last_session: None,
     };
     let wv = create_channel_window(&app, &ty, &inst)?;
+    {
+        let mut dock_ids = state.dock_ids.lock().unwrap();
+        if !dock_ids.contains(&id) {
+            dock_ids.push(id.clone());
+        }
+    }
+    {
+        let mut dock_ids = state.dock_ids.lock().unwrap();
+        if !dock_ids.contains(&id) {
+            dock_ids.push(id.clone());
+        }
+    }
     state.webviews.lock().unwrap().insert(id.clone(), wv);
     state
         .store
@@ -485,6 +598,8 @@ fn create_channel(
         .unwrap()
         .insert_channel(&inst)
         .map_err(|e| e.to_string())?;
+    dock_one_channel(&state, &id);
+    dock_one_channel(&state, &id);
     Ok(ChannelInfo {
         id,
         kind,
@@ -549,6 +664,18 @@ fn duplicate_channel(
         last_session: None,
     };
     let wv = create_channel_window(&app, &ty, &inst)?;
+    {
+        let mut dock_ids = state.dock_ids.lock().unwrap();
+        if !dock_ids.contains(&id) {
+            dock_ids.push(id.clone());
+        }
+    }
+    {
+        let mut dock_ids = state.dock_ids.lock().unwrap();
+        if !dock_ids.contains(&id) {
+            dock_ids.push(id.clone());
+        }
+    }
     state.webviews.lock().unwrap().insert(id.clone(), wv);
     state
         .store
@@ -556,6 +683,8 @@ fn duplicate_channel(
         .unwrap()
         .insert_channel(&inst)
         .map_err(|e| e.to_string())?;
+    dock_one_channel(&state, &id);
+    dock_one_channel(&state, &id);
     Ok(ChannelInfo {
         id,
         kind: orig.kind,
@@ -616,6 +745,29 @@ async fn remove_channel(
 }
 
 #[tauri::command]
+fn set_dock_channels(state: tauri::State<AppState>, channel_ids: Vec<String>) {
+    *state.dock_ids.lock().unwrap() = channel_ids;
+    layout_all_docked(&state);
+}
+
+#[tauri::command]
+fn get_slot_rects(state: tauri::State<AppState>) -> Vec<SlotRect> {
+    let main = match state.app.get_window("main") {
+        Some(m) => m,
+        None => return Vec::new(),
+    };
+    let (_, _, _, iw, ih, _) = match inner_metrics(&main) {
+        Ok(m) => m,
+        Err(_) => return Vec::new(),
+    };
+    let ids = state.dock_ids.lock().unwrap().clone();
+    slot_rects_logical(iw, ih, &ids)
+        .into_iter()
+        .map(|(channel_id, x, y, w, h)| SlotRect { channel_id, x, y, w, h })
+        .collect()
+}
+
+#[tauri::command]
 fn get_channel_statuses(state: tauri::State<AppState>) -> Vec<ChannelStatusDto> {
     let ids: Vec<String> = state
         .store
@@ -644,30 +796,36 @@ fn set_active_channel(
     state: tauri::State<AppState>,
     channel_id: Option<String>,
 ) -> Result<(), String> {
-    let ids: Vec<String> = state
-        .store
-        .lock()
-        .unwrap()
-        .list_channel_ids()
-        .map_err(|e| e.to_string())?;
-    let map = state.webviews.lock().unwrap();
     match channel_id {
         Some(id) => {
-            if !ids.contains(&id) {
-                return Err(format!("未知渠道: {id}"));
-            }
+            // enlarge floating window over main window, interactive
+            state.enlarged.lock().unwrap().insert(id.clone(), true);
+            let main = state.app.get_window("main").ok_or("主窗口不存在")?;
+            let scale = main.scale_factor().map_err(|e| e.to_string())?;
+            let mpos = main.inner_position().map_err(|e| e.to_string())?;
+            let msize = main.inner_size().map_err(|e| e.to_string())?;
+            let ew: f64 = 1000.0;
+            let eh: f64 = 720.0;
+            let mx = mpos.x as f64 / scale;
+            let my = mpos.y as f64 / scale;
+            let mw = msize.width as f64 / scale;
+            let mh = msize.height as f64 / scale;
+            let x = (mx + (mw - ew) / 2.0).max(mx);
+            let y = (my + (mh - eh) / 2.0).max(my);
+            let map = state.webviews.lock().unwrap();
             let wv = map.get(&id).ok_or_else(|| format!("渠道窗口未就绪: {id}"))?;
+            let _ = wv.unminimize();
+            let _ = wv.set_ignore_cursor_events(false);
+            wv.set_size(LogicalSize::new(ew.min(mw.max(400.0)), eh.min(mh.max(300.0)))).map_err(|e| e.to_string())?;
+            wv.set_position(LogicalPosition::new(x, y)).map_err(|e| e.to_string())?;
             wv.show().map_err(|e| e.to_string())?;
             let _ = wv.set_focus();
-            *state.active.lock().unwrap() = Some(id);
         }
         None => {
-            for id in &ids {
-                if let Some(wv) = map.get(id) {
-                    let _ = wv.hide();
-                }
+            let ids: Vec<String> = state.webviews.lock().unwrap().keys().cloned().collect();
+            for id in ids {
+                dock_one_channel(&state, &id);
             }
-            *state.active.lock().unwrap() = None;
         }
     }
     Ok(())
@@ -769,6 +927,10 @@ async fn ask_channel_inner(
     let Some(webview) = webview else {
         return Err(format!("渠道窗口未就绪: {channel_id}"));
     };
+    // Bring small window to front / active briefly so page has focus and isn't paused.
+    let _ = webview.show();
+    let _ = webview.set_focus();
+    tokio::time::sleep(Duration::from_millis(250)).await;
 
     let need_reset = match session_id {
         Some(sid) => inst.last_session.as_deref() != Some(sid),
@@ -794,6 +956,13 @@ async fn ask_channel_inner(
     }
     let _ = req_id;
 
+    let app_for_focus = state.app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(3500)).await;
+        if let Some(main) = app_for_focus.get_window("main") {
+            let _ = main.set_focus();
+        }
+    });
     let total = Duration::from_millis(ty.adapter.input_timeout_ms + ty.adapter.reply_timeout_ms + 15000);
     let raw = match tokio::time::timeout(total, rx).await {
         Ok(Ok(raw)) => raw,
@@ -841,6 +1010,8 @@ pub fn run() {
             ask_channel,
             get_channel_statuses,
             set_active_channel,
+            set_dock_channels,
+            get_slot_rects,
             create_session,
             set_active_session,
             save_session_messages,
@@ -874,14 +1045,50 @@ pub fn run() {
                 }
             }
 
+            let all_ids: Vec<String> = data.channels.iter().map(|c| c.id.clone()).collect();
             app.manage(AppState {
+                app: app.handle().clone(),
                 types,
                 store: Mutex::new(store),
                 webviews: Mutex::new(webviews),
+                enlarged: Mutex::new(HashMap::new()),
+                dock_ids: Mutex::new(all_ids),
                     counter: AtomicU64::new(1),
                 ready: Mutex::new(HashMap::new()),
                 busy: Mutex::new(HashMap::new()),
                 active: Mutex::new(None),
+            });
+
+            {
+                let st = app.handle().state::<AppState>();
+                layout_all_docked(&st);
+            }
+            if let Some(main) = app.get_window("main") {
+                let mh = app.handle().clone();
+                main.on_window_event(move |event| {
+                    if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+                        let st = mh.state::<AppState>();
+                        layout_all_docked(&st);
+                    }
+                });
+            }
+
+            let dock_monitor_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let st = dock_monitor_handle.state::<AppState>();
+                    let map = st.webviews.lock().unwrap();
+                    let handles: Vec<(String, tauri::WebviewWindow)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                    drop(map);
+                    for (id, wv) in handles {
+                        if wv.is_minimized().unwrap_or(false) {
+                            let _ = wv.unminimize();
+                            let _ = wv.show();
+                            dock_one_channel(&st, &id);
+                        }
+                    }
+                }
             });
 
             let poller_handle = app.handle().clone();
